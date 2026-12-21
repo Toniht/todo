@@ -1,0 +1,34 @@
+App.xaml
+  s_7113cf0859b5e8::t_9390cf79b7fbcc 1-10
+Editors.cs
+  s_7113cf0859b5e8::t_f09d327532d6aa 1-601
+MainWindow.xaml
+  s_7113cf0859b5e8::t_eb754adcae185f 1-217
+PlannerAppearance.cs
+  s_7113cf0859b5e8::t_809f273e57bbc0 1-78
+Theme.xaml
+  s_7113cf0859b5e8::t_c3bdc907caf50e 1-197
+WidgetWindow.xaml.cs
+  s_7113cf0859b5e8::t_a7c9c319ab4633 1-317
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.15",
+  "base_commit_sha": "d68591a240b714316135351d7ad6a486219399b9",
+  "prompts": {},
+  "humans": {
+    "h_4d28fd526f947f": {
+      "author": "tanjinxiao <tanjinxiao@huawei.com>"
+    }
+  },
+  "sessions": {
+    "s_7113cf0859b5e8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2200f-cdab-7c81-bb06-edd55e6c6c18",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "tanjinxiao <tanjinxiao@huawei.com>"
+    }
+  }
+}
