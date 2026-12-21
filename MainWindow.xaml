@@ -1,0 +1,217 @@
+<Window x:Class="PersonalPlanner.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="个人日程" Width="1296" Height="820"
+        MinWidth="980" MinHeight="580" WindowStartupLocation="CenterScreen" Background="{StaticResource Paper}"
+        FontFamily="{StaticResource AppFont}" FontSize="14" Foreground="{StaticResource Ink}" Icon="/Assets/TonihtTodo.ico"
+        UseLayoutRounding="True">
+  <Grid Background="{StaticResource Paper}">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="176"/>
+      <ColumnDefinition Width="*"/>
+    </Grid.ColumnDefinitions>
+
+    <Border Background="{StaticResource Navigation}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
+      <DockPanel Margin="12,17,12,14">
+        <Grid DockPanel.Dock="Top" Margin="5,3,0,24">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="32"/>
+            <ColumnDefinition Width="*"/>
+          </Grid.ColumnDefinitions>
+          <Image Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality">
+            <Image.Source><BitmapImage UriSource="/Assets/TonihtTodo.png" DecodePixelWidth="128"/></Image.Source>
+          </Image>
+          <TextBlock Grid.Column="1" Text="个人日程" FontSize="17" FontWeight="SemiBold" Margin="10,0,0,0" VerticalAlignment="Center"/>
+        </Grid>
+        <StackPanel DockPanel.Dock="Bottom">
+          <Border Height="1" Background="{StaticResource Line}" Margin="6,0,6,10"/>
+          <Button Style="{StaticResource NavigationButton}" Click="ToggleWidget_Click" AutomationProperties.Name="桌面日历">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE7F4;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="桌面日历"/>
+            </StackPanel>
+          </Button>
+          <Button Style="{StaticResource NavigationButton}" Click="Settings_Click" AutomationProperties.Name="设置" Margin="0,3,0,0">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE713;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="设置"/>
+            </StackPanel>
+          </Button>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="任务" Style="{StaticResource NavigationCaption}"/>
+          <ToggleButton x:Name="InboxButton" Style="{StaticResource ViewButton}" Click="Inbox_Click" AutomationProperties.Name="收件箱">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE715;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="收件箱"/>
+            </StackPanel>
+          </ToggleButton>
+          <ToggleButton x:Name="MyDayButton" Style="{StaticResource ViewButton}" Click="MyDay_Click" AutomationProperties.Name="我的一天" Margin="0,3,0,0">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE706;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="我的一天"/>
+            </StackPanel>
+          </ToggleButton>
+          <ToggleButton x:Name="DeadlinesButton" Style="{StaticResource ViewButton}" Click="Deadlines_Click" AutomationProperties.Name="截止待办" Margin="0,3,0,0">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE9D5;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="截止待办"/>
+            </StackPanel>
+          </ToggleButton>
+          <TextBlock Text="日历" Style="{StaticResource NavigationCaption}" Margin="11,18,0,5"/>
+          <ToggleButton x:Name="DayButton" Style="{StaticResource ViewButton}" Click="Day_Click" AutomationProperties.Name="日视图">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE787;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="日视图"/>
+            </StackPanel>
+          </ToggleButton>
+          <ToggleButton x:Name="WeekButton" Style="{StaticResource ViewButton}" Click="Week_Click" AutomationProperties.Name="周视图" Margin="0,4,0,0">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE81E;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="周视图"/>
+            </StackPanel>
+          </ToggleButton>
+          <ToggleButton x:Name="MonthButton" Style="{StaticResource ViewButton}" Click="Month_Click" AutomationProperties.Name="月视图" Margin="0,4,0,0">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="&#xE80A;" FontFamily="{StaticResource SymbolFont}" FontSize="15" Foreground="{StaticResource Accent}" Width="24"/>
+              <TextBlock Text="月视图"/>
+            </StackPanel>
+          </ToggleButton>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <Grid Grid.Column="1" Margin="22,16,22,4">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+        <RowDefinition Height="29"/>
+      </Grid.RowDefinitions>
+      <Border BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1"
+              Padding="2,5,0,17" Margin="0,0,0,16">
+        <DockPanel LastChildFill="True">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+            <Button x:Name="UndoButton" Content="撤销" Click="Undo_Click" Style="{StaticResource QuietButton}" Margin="0,0,8,0"/>
+            <StackPanel x:Name="CalendarActions" Orientation="Horizontal">
+              <Button Content="新建日程" Click="NewEvent_Click" Padding="11,7" Margin="0,0,7,0"/>
+              <Button Content="生成排程" Click="Plan_Click" Style="{StaticResource PrimaryButton}"/>
+            </StackPanel>
+            <Button x:Name="NewDeadlineButton" Content="新建截止待办" Click="NewDeadline_Click" Style="{StaticResource PrimaryButton}" Visibility="Collapsed"/>
+            <Button x:Name="WorkflowAddButton" Click="WorkflowAdd_Click" Style="{StaticResource PrimaryButton}" Visibility="Collapsed"/>
+          </StackPanel>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="ViewTitle" FontSize="32" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="RangeTitle" Foreground="{StaticResource Muted}" FontSize="13" Margin="1,3,0,0" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <Grid x:Name="CalendarWorkspace" Grid.Row="1">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="16"/>
+          <ColumnDefinition Width="0.34*" MinWidth="228" MaxWidth="288"/>
+        </Grid.ColumnDefinitions>
+        <Border Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="14">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel Margin="14,8" LastChildFill="True">
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="&#xE76B;" FontFamily="{StaticResource SymbolFont}" Style="{StaticResource QuietButton}"
+                        Width="32" MinHeight="31" Padding="4" Click="Previous_Click" ToolTip="上一时间段" AutomationProperties.Name="上一时间段"/>
+                <Button Content="&#xE76C;" FontFamily="{StaticResource SymbolFont}" Style="{StaticResource QuietButton}"
+                        Width="32" MinHeight="31" Padding="4" Click="Next_Click" ToolTip="下一时间段" AutomationProperties.Name="下一时间段"/>
+                <Button Content="今天" Click="Today_Click" Margin="5,0,0,0" Padding="9,4" MinHeight="31"/>
+              </StackPanel>
+              <TextBlock x:Name="CalendarCaption" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" Margin="4,0,0,0"/>
+            </DockPanel>
+            <Border x:Name="TimelineHeader" Grid.Row="1" BorderBrush="{StaticResource GridLine}" BorderThickness="0,1,0,1" Background="{StaticResource SubtleSurface}">
+              <Grid x:Name="DayHeadings" HorizontalAlignment="Left"/>
+            </Border>
+            <Border x:Name="DeadlineStrip" Grid.Row="2" BorderBrush="{StaticResource GridLine}" BorderThickness="0,0,0,1"
+                    Background="{StaticResource SubtleSurface}">
+              <Grid x:Name="DeadlineHeadings" HorizontalAlignment="Left"/>
+            </Border>
+            <ScrollViewer x:Name="CalendarScroll" Grid.Row="3" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled">
+              <Grid x:Name="CalendarBody" Background="{StaticResource Surface}"/>
+            </ScrollViewer>
+            <ScrollViewer x:Name="MonthScroll" Grid.Row="1" Grid.RowSpan="3" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed">
+              <Grid x:Name="MonthBody" Height="{Binding ViewportHeight, ElementName=MonthScroll}"/>
+            </ScrollViewer>
+          </Grid>
+        </Border>
+        <Border Grid.Column="2" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}"
+                BorderThickness="1" CornerRadius="14" Padding="14,12,14,0">
+          <DockPanel>
+            <DockPanel DockPanel.Dock="Top" Margin="0,0,0,12" LastChildFill="True">
+              <Button DockPanel.Dock="Right" Click="NewTodo_Click" Padding="8,4" MinHeight="31" Foreground="{StaticResource Accent}"
+                      AutomationProperties.Name="新建待办">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                  <TextBlock Text="&#xE710;" FontFamily="{StaticResource SymbolFont}" FontSize="12" Margin="0,0,5,0"/>
+                  <TextBlock Text="新建待办"/>
+                </StackPanel>
+              </Button>
+              <TextBlock Text="待办" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            </DockPanel>
+            <ComboBox x:Name="TodoFilter" DockPanel.Dock="Top" MinHeight="32" Margin="0,0,0,12" AutomationProperties.Name="按待办分类筛选"/>
+            <Border DockPanel.Dock="Bottom" BorderBrush="{StaticResource GridLine}" BorderThickness="0,1,0,0" Margin="0,7,0,0">
+              <CheckBox x:Name="ShowCompleted" Content="显示已完成待办" Margin="0,9,0,10" Click="Completed_Click"/>
+            </Border>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="TodoList"/>
+            </ScrollViewer>
+          </DockPanel>
+        </Border>
+      </Grid>
+
+      <Border x:Name="DeadlinesWorkspace" Grid.Row="1" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}"
+              BorderThickness="1" CornerRadius="14" Visibility="Collapsed">
+        <DockPanel>
+          <DockPanel DockPanel.Dock="Top" Margin="16,10,16,6">
+            <CheckBox x:Name="ShowAllDeadlineDates" Content="显示全部日期" DockPanel.Dock="Right" Click="DeadlineRange_Click"/>
+            <TextBlock x:Name="DeadlineRangeTitle" Text="今天和未来 7 天" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
+          <ScrollViewer x:Name="DeadlinesScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <DockPanel MinHeight="{Binding ViewportHeight, ElementName=DeadlinesScroll}">
+              <StackPanel DockPanel.Dock="Top" Margin="16,4,16,0">
+                <Expander x:Name="OverdueExpander" Margin="0,0,0,10">
+                  <StackPanel x:Name="OverdueGroups" Margin="0,8,0,0"/>
+                </Expander>
+                <StackPanel x:Name="DeadlineGroups"/>
+              </StackPanel>
+              <Border x:Name="DeadlineEmptySpace" Background="Transparent">
+                <TextBlock x:Name="DeadlineEmptyText" Foreground="{StaticResource Muted}"
+                           Margin="20,5,20,16" TextWrapping="Wrap" VerticalAlignment="Top"/>
+              </Border>
+            </DockPanel>
+          </ScrollViewer>
+        </DockPanel>
+      </Border>
+
+      <Border x:Name="WorkflowWorkspace" Grid.Row="1" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}"
+              BorderThickness="1" CornerRadius="14" Visibility="Collapsed">
+        <ScrollViewer x:Name="WorkflowScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <DockPanel MinHeight="{Binding ViewportHeight, ElementName=WorkflowScroll}">
+            <StackPanel DockPanel.Dock="Top" Margin="16,16,16,0">
+              <StackPanel x:Name="WorkflowRows"/>
+              <TextBlock x:Name="WorkflowEmpty" Foreground="{StaticResource Muted}" Margin="4,4,4,16" TextWrapping="Wrap"/>
+              <DockPanel x:Name="SuggestionHeader" Margin="4,16,0,8">
+                <CheckBox x:Name="ShowAllSuggestions" DockPanel.Dock="Right" Content="查看其他待办" Click="Suggestions_Click"/>
+                <TextBlock Text="建议添加" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center"/>
+              </DockPanel>
+              <StackPanel x:Name="SuggestionRows"/>
+            </StackPanel>
+            <Border x:Name="WorkflowEmptySpace" Background="Transparent"/>
+          </DockPanel>
+        </ScrollViewer>
+      </Border>
+
+      <TextBlock x:Name="StatusLine" Grid.Row="2" Margin="2,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Muted}"
+                 FontSize="12" TextTrimming="CharacterEllipsis"/>
+    </Grid>
+  </Grid>
+</Window>

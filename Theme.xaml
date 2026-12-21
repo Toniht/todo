@@ -1,0 +1,197 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:PersonalPlanner">
+  <local:PlannerColors x:Key="PlannerColors"/>
+  <FontFamily x:Key="AppFont">Segoe UI Variable, Segoe UI, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="SymbolFont">Segoe MDL2 Assets</FontFamily>
+  <SolidColorBrush x:Key="Ink" Color="{Binding [Ink], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Muted" Color="{Binding [Muted], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Line" Color="{Binding [Line], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="GridLine" Color="{Binding [GridLine], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Paper" Color="{Binding [Paper], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Navigation" Color="{Binding [Navigation], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Surface" Color="{Binding [Surface], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="SubtleSurface" Color="{Binding [SubtleSurface], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="TodaySurface" Color="{Binding [TodaySurface], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Accent" Color="{Binding [Accent], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="OnAccent" Color="{Binding [OnAccent], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="SoftAccent" Color="{Binding [SoftAccent], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="FocusRing" Color="{Binding [FocusRing], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Danger" Color="{Binding [Danger], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="ControlLine" Color="{Binding [ControlLine], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Hover" Color="{Binding [Hover], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="Pressed" Color="{Binding [Pressed], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="EventSurface" Color="{Binding [EventSurface], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="BlockSurface" Color="{Binding [BlockSurface], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="WidgetCard" Color="{Binding [WidgetCard], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="WidgetControl" Color="{Binding [WidgetControl], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="WidgetSelection" Color="{Binding [WidgetSelection], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="WidgetLine" Color="{Binding [WidgetLine], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="WidgetInk" Color="{Binding [WidgetInk], Source={StaticResource PlannerColors}}"/>
+  <SolidColorBrush x:Key="WidgetMuted" Color="{Binding [WidgetMuted], Source={StaticResource PlannerColors}}"/>
+
+  <Style TargetType="Button">
+    <Setter Property="Background" Value="{StaticResource Surface}"/>
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="12,7"/>
+    <Setter Property="MinHeight" Value="36"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid SnapsToDevicePixels="True">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8"/>
+            <Border x:Name="Interaction" Background="Transparent" CornerRadius="8" IsHitTestVisible="False"/>
+            <ContentPresenter Margin="{TemplateBinding Padding}" TextElement.Foreground="{TemplateBinding Foreground}"
+                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+            <Border x:Name="FocusRing" CornerRadius="8" Visibility="Collapsed" IsHitTestVisible="False"
+                    BorderThickness="2" BorderBrush="{StaticResource FocusRing}"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Interaction" Property="Background" Value="{StaticResource Hover}"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Interaction" Property="Background" Value="{StaticResource Pressed}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.46"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+    <Setter Property="Background" Value="{StaticResource Accent}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+    <Setter Property="Foreground" Value="{StaticResource OnAccent}"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+  </Style>
+  <Style x:Key="QuietButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+  </Style>
+  <Style x:Key="NavigationButton" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+    <Setter Property="HorizontalContentAlignment" Value="Left"/>
+    <Setter Property="Padding" Value="11,8"/>
+    <Setter Property="MinHeight" Value="38"/>
+  </Style>
+  <Style x:Key="NavigationCaption" TargetType="TextBlock">
+    <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+    <Setter Property="FontSize" Value="12"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Margin" Value="11,0,0,5"/>
+  </Style>
+  <Style x:Key="ViewButton" TargetType="ToggleButton">
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="MinHeight" Value="38"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ToggleButton">
+          <Grid>
+            <Border x:Name="NavBackground" Background="Transparent" CornerRadius="8"
+                    BorderBrush="Transparent" BorderThickness="1"/>
+            <ContentPresenter Margin="11,7" HorizontalAlignment="Left" VerticalAlignment="Center"
+                              TextElement.Foreground="{TemplateBinding Foreground}"/>
+            <Border x:Name="NavMarker" Width="2" Height="16" Margin="2,0,0,0" HorizontalAlignment="Left"
+                    VerticalAlignment="Center" CornerRadius="2" Background="{StaticResource Accent}" Visibility="Collapsed"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavBackground" Property="Background" Value="{StaticResource Hover}"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter Property="FontWeight" Value="SemiBold"/>
+              <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+              <Setter TargetName="NavBackground" Property="Background" Value="{StaticResource SoftAccent}"/>
+              <Setter TargetName="NavMarker" Property="Visibility" Value="Visible"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="NavBackground" Property="BorderBrush" Value="{StaticResource FocusRing}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="CompletionCheckBox" TargetType="CheckBox">
+    <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Grid Width="28" Height="30" Background="Transparent">
+            <Ellipse x:Name="CompletionRing" Width="18" Height="18" StrokeThickness="1.5" Stroke="{StaticResource ControlLine}" Fill="{StaticResource Surface}"/>
+            <Path x:Name="CompletionMark" Data="M 1,4 L 4,7 L 9,1" Stroke="{StaticResource OnAccent}" StrokeThickness="1.5"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="10" Height="9"
+                  HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CompletionRing" Property="Stroke" Value="{StaticResource Accent}"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="CompletionRing" Property="Fill" Value="{StaticResource Accent}"/>
+              <Setter TargetName="CompletionRing" Property="Stroke" Value="{StaticResource Accent}"/>
+              <Setter TargetName="CompletionMark" Property="Visibility" Value="Visible"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="CompletionRing" Property="Stroke" Value="{StaticResource FocusRing}"/>
+              <Setter TargetName="CompletionRing" Property="StrokeThickness" Value="2"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.46"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="TaskColorSwatch" TargetType="RadioButton">
+    <Setter Property="Width" Value="33"/>
+    <Setter Property="Height" Value="33"/>
+    <Setter Property="Margin" Value="0,0,5,0"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="RadioButton">
+          <Grid Background="Transparent">
+            <Ellipse x:Name="SwatchRing" Margin="2" Stroke="Transparent" StrokeThickness="1.5"/>
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="SwatchRing" Property="Stroke" Value="{StaticResource Line}"/></Trigger>
+            <Trigger Property="IsChecked" Value="True"><Setter TargetName="SwatchRing" Property="Stroke" Value="{StaticResource Accent}"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="SwatchRing" Property="StrokeDashArray" Value="2 1"/>
+              <Setter TargetName="SwatchRing" Property="Stroke" Value="{StaticResource Accent}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="WidgetButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+    <Setter Property="Background" Value="{StaticResource WidgetControl}"/>
+    <Setter Property="BorderBrush" Value="{StaticResource WidgetLine}"/>
+    <Setter Property="Foreground" Value="{StaticResource WidgetInk}"/>
+    <Setter Property="Padding" Value="7,3"/>
+    <Setter Property="MinHeight" Value="28"/>
+    <Setter Property="MinWidth" Value="28"/>
+  </Style>
+  <Style x:Key="WidgetModeButton" TargetType="ToggleButton">
+    <Setter Property="Foreground" Value="{StaticResource WidgetMuted}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Margin" Value="1"/>
+    <Setter Property="MinHeight" Value="28"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ToggleButton">
+          <Border x:Name="TabSurface" Background="Transparent" BorderBrush="Transparent" BorderThickness="1"
+                  CornerRadius="7" Padding="2,4">
+            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+          </Border>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{StaticResource WidgetCard}"/></Trigger>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter Property="Foreground" Value="{StaticResource WidgetInk}"/>
+              <Setter Property="FontWeight" Value="SemiBold"/>
+              <Setter TargetName="TabSurface" Property="Background" Value="{StaticResource WidgetSelection}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TabSurface" Property="BorderBrush" Value="{StaticResource FocusRing}"/></Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+</ResourceDictionary>
