@@ -46,6 +46,18 @@
           </Button>
         </StackPanel>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <!-- The Fluent scrollbar normally overlays the content. Dock it beside the navigation
+               so its full hit area stays clear of counts and collapses when no scrolling is needed. -->
+          <ScrollViewer.Template>
+            <ControlTemplate TargetType="ScrollViewer">
+              <DockPanel Background="Transparent">
+                <ScrollBar x:Name="PART_VerticalScrollBar" DockPanel.Dock="Right" Orientation="Vertical"
+                           Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                           Value="{TemplateBinding VerticalOffset}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+                <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" CanContentScroll="{TemplateBinding CanContentScroll}"/>
+              </DockPanel>
+            </ControlTemplate>
+          </ScrollViewer.Template>
           <StackPanel x:Name="NavigationSections"/>
         </ScrollViewer>
       </DockPanel>

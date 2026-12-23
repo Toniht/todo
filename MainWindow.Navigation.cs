@@ -100,12 +100,12 @@ public partial class MainWindow
     private static Border CaptionRow(string text, params Button[] actions)
     {
         var panel = new DockPanel { Margin = new(11, actions.Length == 0 ? 16 : 12, 4, 5) };
-        var docked = new StackPanel { Orientation = Orientation.Horizontal };
-        foreach (var action in actions) docked.Children.Add(action);
-        DockPanel.SetDock(docked, Dock.Right);
-        panel.Children.Add(docked);
         var label = new TextBlock { Text = text, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = Ui.ThemeBrush("Muted"), VerticalAlignment = VerticalAlignment.Center };
         panel.Children.Add(label);
+        // Keep the caption readable even when a wider scrollbar leaves too little room for both actions.
+        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        foreach (var action in actions) buttons.Children.Add(action);
+        panel.Children.Add(buttons);
         return new Border { Child = panel, Background = Brushes.Transparent };
     }
 
@@ -190,6 +190,7 @@ public partial class MainWindow
         content.ColumnDefinitions.Add(new() { Width = new(24) });
         content.ColumnDefinitions.Add(new() { Width = new(20) });
         content.ColumnDefinitions.Add(new());
+        content.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var chevron = new TextBlock { Text = expanded ? "\uE70D" : "\uE76B", FontFamily = (FontFamily)FindResource("SymbolFont"), FontSize = 10,
             Foreground = Ui.ThemeBrush("Muted"), VerticalAlignment = VerticalAlignment.Center, Margin = new(2, 0, 0, 0) };
         content.Children.Add(chevron);
@@ -204,8 +205,8 @@ public partial class MainWindow
         if (count > 0)
         {
             var counter = new TextBlock { Text = count.ToString(), FontSize = 12, Foreground = Ui.ThemeBrush("Muted"), VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(counter, 2);
-            counter.HorizontalAlignment = HorizontalAlignment.Right;
+            counter.Margin = new(6, 0, 0, 0);
+            Grid.SetColumn(counter, 3);
             content.Children.Add(counter);
         }
         var row = new Button { Style = (Style)FindResource("NavFolder"), Content = content, ToolTip = expanded ? "收起文件夹" : "展开文件夹" };
