@@ -11,7 +11,7 @@ public partial class MainWindow : Window
 {
     private const double HourHeight = 48;
     private const int SidebarHourWidth = 49;
-    private const double SidebarMin = 180, SidebarMax = 380, DetailMin = 300, DetailMax = 520, CenterMin = 480;
+    private const double DetailMin = 300, DetailMax = 520, CenterMin = 480;
     private readonly ScheduleService schedule;
     private readonly Action toggleWidget;
     private readonly Action showSettings;
@@ -28,7 +28,7 @@ public partial class MainWindow : Window
     private readonly HashSet<Guid> selected = [];
     private Guid? currentId;
     private bool sidebarCollapsed, detailCollapsed;
-    private double sidebarWidth, detailWidth;
+    private double detailWidth;
     private FrameworkElement? currentTimeLine;
     private TextBlock? currentTimeCaption;
     private int firstVisibleHour;
@@ -40,7 +40,6 @@ public partial class MainWindow : Window
         this.schedule = schedule;
         this.toggleWidget = toggleWidget;
         this.showSettings = showSettings;
-        sidebarWidth = Math.Clamp(schedule.Settings.SidebarWidth, SidebarMin, SidebarMax);
         detailPreferredCollapsed = schedule.Settings.DetailCollapsed;
         detailWidth = Math.Clamp(schedule.Settings.DetailWidth, DetailMin, DetailMax);
         query = scope with { Sort = schedule.Settings.TaskSortOrder, Descending = schedule.Settings.TaskSortDescending,
@@ -71,7 +70,7 @@ public partial class MainWindow : Window
         // The saved preference is applied once the window has a size, because the list needs room beside the calendar.
         Loaded += (_, _) => SetTodoPanel(schedule.Settings.CalendarTodoPanel);
         ApplyLayout();
-        SizeChanged += (_, _) => ConstrainColumns();
+        LayoutRoot.SizeChanged += (_, _) => ConstrainColumns();
         // Splitter drags change the centre width before they complete, so the calendar list follows continuously.
         CalendarWorkspace.SizeChanged += (_, _) => UpdateTodoPanelLayout();
         PreviewKeyDown += (_, args) =>
@@ -308,17 +307,12 @@ public partial class MainWindow : Window
         SetDetailPane(schedule.Settings.DetailCollapsed);
     }
 
-    // Both side columns are capped so the centre keeps room for its controls at the minimum window width.
+    // Leave room for the centre controls without changing the preferred detail width.
     private void ConstrainColumns()
     {
-        if (ActualWidth <= 0) return;
-        var available = ActualWidth - 14;
-        var detail = detailCollapsed ? 0 : Math.Max(DetailMin, DetailColumn.Width.Value);
-        var nav = sidebarCollapsed ? 0 : Math.Max(SidebarMin, NavColumn.Width.Value);
-        NavColumn.MaxWidth = Math.Min(SidebarMax, Math.Max(SidebarMin, available - detail - CenterMin));
-        DetailColumn.MaxWidth = Math.Min(DetailMax, Math.Max(DetailMin, available - nav - CenterMin));
-        // Follow the preferred widths whenever the window offers room for them.
-        if (!sidebarCollapsed) NavColumn.Width = new GridLength(Math.Min(sidebarWidth, NavColumn.MaxWidth));
+        if (LayoutRoot.ActualWidth <= 0) return;
+        var available = LayoutRoot.ActualWidth - (sidebarCollapsed ? 0 : NavigationPanel.Width) - DetailSplitter.Width;
+        DetailColumn.MaxWidth = Math.Clamp(available - CenterMin, DetailMin, DetailMax);
         if (!detailCollapsed) DetailColumn.Width = new GridLength(Math.Min(detailWidth, DetailColumn.MaxWidth));
         UpdateTodoPanelLayout();
     }
@@ -326,9 +320,7 @@ public partial class MainWindow : Window
     private void SetSidebar(bool collapsed)
     {
         sidebarCollapsed = collapsed;
-        NavColumn.MinWidth = collapsed ? 0 : SidebarMin;
-        NavColumn.Width = new GridLength(collapsed ? 0 : sidebarWidth);
-        NavigationPanel.Visibility = NavSplitter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        NavigationPanel.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         ExpandSidebarButton.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
         ConstrainColumns();
     }
@@ -364,10 +356,9 @@ public partial class MainWindow : Window
     private bool detailPreferredCollapsed;
     private const double TodoPanelCentreMin = 780;
 
-    // Width the centre column has with the given side columns shown, using the widths the user chose for them
-    // (the current widths may be zero because a column is collapsed right now).
+    // Use the expanded widths even when a pane is temporarily hidden.
     private double CentreWidth(bool sidebar, bool detail) =>
-        ActualWidth - (sidebar ? Math.Max(SidebarMin, sidebarWidth) : 0) - (detail ? Math.Max(DetailMin, detailWidth) : 0) - 14 - 36;
+        LayoutRoot.ActualWidth - (sidebar ? NavigationPanel.Width : 0) - (detail ? detailWidth + DetailSplitter.Width : 0) - 36;
 
     private void SetTodoPanel(bool wanted)
     {
@@ -448,12 +439,6 @@ public partial class MainWindow : Window
         SaveLayout();
     }
 
-    private void NavSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
-    {
-        sidebarWidth = Math.Clamp(NavColumn.ActualWidth, SidebarMin, SidebarMax);
-        SaveLayout();
-    }
-
     private void DetailSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
     {
         detailWidth = Math.Clamp(DetailColumn.ActualWidth, DetailMin, DetailMax);
@@ -462,7 +447,7 @@ public partial class MainWindow : Window
 
     private void SaveLayout() => Ui.TryAction(() => schedule.SavePreferences(schedule.Settings with
     {
-        SidebarWidth = sidebarWidth, SidebarCollapsed = sidebarCollapsed, DetailWidth = detailWidth, DetailCollapsed = detailPreferredCollapsed
+        SidebarCollapsed = sidebarCollapsed, DetailWidth = detailWidth, DetailCollapsed = detailPreferredCollapsed
     }), this);
 
     // ---- Task entry points ----

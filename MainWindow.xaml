@@ -3,17 +3,16 @@
         MinWidth="1000" MinHeight="600" WindowStartupLocation="CenterScreen" Background="{StaticResource Paper}"
         FontFamily="{StaticResource AppFont}" FontSize="14" Foreground="{StaticResource Ink}" Icon="/Assets/TonihtTodo.ico"
         UseLayoutRounding="True">
-  <Grid Background="{StaticResource Paper}">
+  <Grid x:Name="LayoutRoot" Background="{StaticResource Paper}">
     <Grid.ColumnDefinitions>
-      <ColumnDefinition x:Name="NavColumn" Width="236" MinWidth="180" MaxWidth="380"/>
-      <ColumnDefinition x:Name="NavSplitterColumn" Width="Auto"/>
+      <ColumnDefinition Width="Auto"/>
       <ColumnDefinition Width="*"/>
       <ColumnDefinition x:Name="DetailSplitterColumn" Width="Auto"/>
       <ColumnDefinition x:Name="DetailColumn" Width="348" MinWidth="280" MaxWidth="520"/>
     </Grid.ColumnDefinitions>
 
-    <!-- Left column: navigation. Width is adjustable and the whole column can be collapsed. -->
-    <Border x:Name="NavigationPanel" Grid.Column="0" Background="{StaticResource Navigation}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
+    <!-- The auto column takes the fixed navigation width, or zero when collapsed. -->
+    <Border x:Name="NavigationPanel" Grid.Column="0" Width="236" Background="{StaticResource Navigation}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
       <DockPanel Margin="10,14,10,12">
         <Grid DockPanel.Dock="Top" Margin="5,3,0,14">
           <Grid.ColumnDefinitions>
@@ -62,22 +61,9 @@
         </ScrollViewer>
       </DockPanel>
     </Border>
-    <GridSplitter x:Name="NavSplitter" Grid.Column="1" Width="7" ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
-                  Background="Transparent" DragCompleted="NavSplitter_DragCompleted" AutomationProperties.Name="调整导航栏宽度">
-      <GridSplitter.Template>
-        <ControlTemplate TargetType="GridSplitter">
-          <Grid Background="Transparent">
-            <Border x:Name="Grip" Width="3" CornerRadius="2" HorizontalAlignment="Center" Background="{StaticResource Line}"/>
-          </Grid>
-          <ControlTemplate.Triggers>
-            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="{StaticResource Accent}"/></Trigger>
-          </ControlTemplate.Triggers>
-        </ControlTemplate>
-      </GridSplitter.Template>
-    </GridSplitter>
 
     <!-- Centre column: task list, calendar, deadlines or workflow, depending on the navigation choice. -->
-    <Grid Grid.Column="2" Margin="18,14,18,4">
+    <Grid Grid.Column="1" Margin="18,14,18,4">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
@@ -361,7 +347,7 @@
                  FontSize="12" TextTrimming="CharacterEllipsis"/>
     </Grid>
 
-    <GridSplitter x:Name="DetailSplitter" Grid.Column="3" Width="7" ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
+    <GridSplitter x:Name="DetailSplitter" Grid.Column="2" Width="7" ResizeBehavior="PreviousAndNext" ResizeDirection="Columns"
                   Background="Transparent" DragCompleted="DetailSplitter_DragCompleted" AutomationProperties.Name="调整详情栏宽度">
       <GridSplitter.Template>
         <ControlTemplate TargetType="GridSplitter">
@@ -376,7 +362,7 @@
     </GridSplitter>
 
     <!-- Right column: details of the selected task, saved as you type. -->
-    <Border x:Name="DetailPanel" Grid.Column="4" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,0">
+    <Border x:Name="DetailPanel" Grid.Column="3" Background="{StaticResource Surface}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,0">
       <ContentControl x:Name="DetailHost" Focusable="False"/>
     </Border>
   </Grid>
