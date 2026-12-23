@@ -226,7 +226,10 @@ public partial class App : Application
         main?.UpdateCurrentTime(now);
         try
         {
-            reminderQueue.Check(now, (title, text) => tray.ShowBalloonTip(6000, title, text, Forms.ToolTipIcon.None));
+            reminderQueue.Check(now, (title, text, entries) => Ui.TryAction(() =>
+                ReminderToast.Show(title, entries,
+                    keys => { schedule!.Snooze(keys, DateTime.Now.AddMinutes(10)); reminderQueue.Forget(keys); },
+                    () => schedule!.PendingReminderKeys(DateTime.Now), ShowMain), main));
         }
         catch (IOException error)
         {
@@ -237,6 +240,12 @@ public partial class App : Application
     private void ExitApp()
     {
         if (widget?.IsVisible == true && !Ui.TryAction(() => widget.SaveGeometry(visible: true))) return;
+        // Unsaved detail edits block quitting until they are fixed; the main window is brought forward with the reason.
+        if (main?.FlushDetail() == false)
+        {
+            ShowMain();
+            return;
+        }
         exiting = true;
         widget?.AllowClose();
         Shutdown();

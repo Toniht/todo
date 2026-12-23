@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -10,13 +11,24 @@ public partial class MainWindow : Window
 {
     private const double HourHeight = 48;
     private const int SidebarHourWidth = 49;
+    private const double SidebarMin = 180, SidebarMax = 380, DetailMin = 300, DetailMax = 520, CenterMin = 480;
     private readonly ScheduleService schedule;
     private readonly Action toggleWidget;
     private readonly Action showSettings;
+    private readonly DetailPane detail;
+    private readonly DispatcherTimer searchTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private DateTime date = DateTime.Today;
     private ViewMode view = ViewMode.Week;
-    private enum Workspace { Calendar, Deadlines, Inbox, MyDay }
+    private enum Workspace { Calendar, Deadlines, Inbox, MyDay, Tasks, Quadrants, Kanban, Timeline }
     private Workspace workspace;
+    // The scope is what the navigation selected; the query adds the sort and filter options that apply to every scope.
+    private TaskQuery scope = TaskQuery.ForSmart(SmartList.All);
+    private TaskQuery query = TaskQuery.ForSmart(SmartList.All);
+    private TaskQuery previousScope = TaskQuery.ForSmart(SmartList.All);
+    private readonly HashSet<Guid> selected = [];
+    private Guid? currentId;
+    private bool sidebarCollapsed, detailCollapsed;
+    private double sidebarWidth, detailWidth;
     private FrameworkElement? currentTimeLine;
     private TextBlock? currentTimeCaption;
     private int firstVisibleHour;
@@ -28,9 +40,18 @@ public partial class MainWindow : Window
         this.schedule = schedule;
         this.toggleWidget = toggleWidget;
         this.showSettings = showSettings;
+        sidebarWidth = Math.Clamp(schedule.Settings.SidebarWidth, SidebarMin, SidebarMax);
+        detailPreferredCollapsed = schedule.Settings.DetailCollapsed;
+        detailWidth = Math.Clamp(schedule.Settings.DetailWidth, DetailMin, DetailMax);
+        query = scope with { Sort = schedule.Settings.TaskSortOrder, Descending = schedule.Settings.TaskSortDescending,
+            ShowCompleted = schedule.Settings.ShowCompletedTasks };
+        SortBox.ItemsSource = Enum.GetValues<TaskSort>().Select(TaskQuery.SortLabel).ToArray();
+        SortBox.SelectedIndex = (int)query.Sort;
+        ReverseButton.IsChecked = query.Descending;
+        ShowCompleted.IsChecked = ShowCompletedTodos.IsChecked = query.ShowCompleted;
         TodoFilter.ItemsSource = new[] { "全部分类" }.Concat(Enum.GetValues<TodoQuadrant>().Select(TodoQuadrants.Label));
         TodoFilter.SelectedIndex = 0;
-        TodoFilter.SelectionChanged += (_, _) => RefreshTodos();
+        TodoFilter.SelectionChanged += (_, _) => RefreshTodoSideList();
         CalendarBody.SizeChanged += (_, args) =>
         {
             if (!args.WidthChanged) return;
@@ -39,24 +60,45 @@ public partial class MainWindow : Window
         };
         Ui.OnBackgroundDoubleClick(DeadlineEmptySpace, _ => AddDeadline(DateTime.Today));
         Ui.OnBackgroundDoubleClick(WorkflowEmptySpace, _ => AddWorkflowTask());
-        schedule.Changed += RefreshCalendar;
-        ChangeView(ViewMode.Week);
-    }
-
-    internal void OpenTodo(Guid id)
-    {
-        if (schedule.State.Todos.FirstOrDefault(todo => todo.Id == id) is { } item) EditTodo(item, existing: true);
-    }
-
-    internal void OpenDate(DateTime day, EntryKey? key)
-    {
-        date = day.Date;
-        if (key is { } entry)
+        searchTimer.Tick += (_, _) => { searchTimer.Stop(); ApplySearch(); };
+        SearchHint.Visibility = Visibility.Visible;
+        detail = new DetailPane(schedule, SetStatus, ScheduleBlock, block =>
         {
-            RefreshCalendar(scrollToMorning: true);
-            EditEntry(entry);
-        }
-        else ChangeView(ViewMode.Day);
+            if (schedule.State.Todos.FirstOrDefault(todo => todo.Id == block.TodoId) is { } owner) EditBlock(owner, block, existing: true);
+        }, ConfirmDelete);
+        DetailHost.Content = detail;
+        SetTodoPanel(false);
+        // The saved preference is applied once the window has a size, because the list needs room beside the calendar.
+        Loaded += (_, _) => SetTodoPanel(schedule.Settings.CalendarTodoPanel);
+        ApplyLayout();
+        SizeChanged += (_, _) => ConstrainColumns();
+        // Splitter drags change the centre width before they complete, so the calendar list follows continuously.
+        CalendarWorkspace.SizeChanged += (_, _) => UpdateTodoPanelLayout();
+        PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != Key.F || Keyboard.Modifiers != ModifierKeys.Control) return;
+            if (sidebarCollapsed) SetSidebar(false);
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            args.Handled = true;
+        };
+        schedule.Changed += RefreshAll;
+        ShowScope(TaskQuery.ForSmart(SmartList.All));
+    }
+
+    internal void OpenTodo(Guid id) => ShowDetail(id);
+
+    // Opening a task always saves pending edits first and then re-reads the task, so the pane never shows a stale snapshot.
+    private void ShowDetail(Guid id, bool focusTitle = false)
+    {
+        if (!FlushDetail("无法切换任务")) return;
+        if (schedule.Find(id) is not { } todo) return;
+        currentId = id;
+        ReclaimDetailPane();
+        if (detailCollapsed) SetDetailPane(false);
+        if (detail.CurrentId == id) detail.Refresh(todo);
+        else detail.Show(todo, focusTitle);
+        if (workspace == Workspace.Tasks) RenderTaskList(scrollToTop: false);
     }
 
     internal void SetStatus(string message) => StatusLine.Text = message;
@@ -64,11 +106,32 @@ public partial class MainWindow : Window
     internal void OnDateChanged(DateTime previousToday, DateTime today)
     {
         date = CalendarDates.FollowToday(date, previousToday, today, view);
-        RefreshCalendar();
+        RefreshAll();
     }
 
-    private void RefreshCalendar() => RefreshCalendar(scrollToMorning: false);
-    internal void RefreshAppearance() => RefreshCalendar();
+    internal void RefreshAppearance() => RefreshAll();
+
+    internal bool FlushDetail() => detail.Flush();
+
+    // Pending edits block navigation, batch operations, undoing and closing until they can be saved.
+    private bool FlushDetail(string message)
+    {
+        if (detail.Flush()) return true;
+        SetStatus(message + "：详情中的修改尚未保存，请先修正提示的问题。");
+        return false;
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        if (!detail.Flush())
+        {
+            e.Cancel = true;
+            SetStatus("详情中的修改尚未保存，请先修正提示的问题再关闭窗口。");
+            return;
+        }
+        SaveLayout();
+        base.OnClosing(e);
+    }
 
     internal void UpdateCurrentTime(DateTime now)
     {
@@ -79,499 +142,330 @@ public partial class MainWindow : Window
         if (currentTimeCaption is not null) currentTimeCaption.Text = now.ToString("HH:mm");
     }
 
-    private void RefreshCalendar(bool scrollToMorning)
+    // Every data change re-renders the navigation counts, the centre and the detail pane.
+    private void RefreshAll()
     {
+        ValidateScope();
+        UpdateTodoPanelLayout();
         UpdateWorkspaceControls();
+        RenderNavigation();
         UndoButton.IsEnabled = schedule.CanUndo;
-        currentTimeLine = null;
-        currentTimeCaption = null;
-        if (workspace == Workspace.Deadlines)
+        RefreshCenter(scrollToMorning: false);
+        detail.Refresh(currentId is { } id ? schedule.Find(id) : null);
+        if (currentId is { } current && schedule.Find(current) is null) currentId = null;
+    }
+
+    private void RefreshCenter(bool scrollToMorning)
+    {
+        switch (workspace)
         {
-            ViewTitle.Text = "截止待办";
-            RenderDeadlineAgenda(DateOnly.FromDateTime(DateTime.Today));
-            if (scrollToMorning) DeadlinesScroll.ScrollToTop();
+            case Workspace.Deadlines:
+                ViewTitle.Text = "截止待办";
+                RenderDeadlineAgenda(DateOnly.FromDateTime(DateTime.Today));
+                if (scrollToMorning) DeadlinesScroll.ScrollToTop();
+                break;
+            case Workspace.Inbox or Workspace.MyDay:
+                RenderWorkflow(DateOnly.FromDateTime(DateTime.Today));
+                if (scrollToMorning) WorkflowScroll.ScrollToTop();
+                break;
+            case Workspace.Tasks:
+                RenderTaskList(scrollToMorning);
+                break;
+            case Workspace.Quadrants:
+                RenderQuadrants();
+                break;
+            case Workspace.Kanban:
+                RenderKanban();
+                break;
+            case Workspace.Timeline:
+                RenderTimeline();
+                break;
+            default:
+                RenderCalendar(scrollToMorning);
+                break;
+        }
+    }
+
+    private void UpdateWorkspaceControls()
+    {
+        var calendar = workspace == Workspace.Calendar;
+        var deadlines = workspace == Workspace.Deadlines;
+        var tasks = workspace == Workspace.Tasks;
+        CalendarWorkspace.Visibility = CalendarActions.Visibility = calendar ? Visibility.Visible : Visibility.Collapsed;
+        DeadlinesWorkspace.Visibility = NewDeadlineButton.Visibility = deadlines ? Visibility.Visible : Visibility.Collapsed;
+        WorkflowWorkspace.Visibility = WorkflowAddButton.Visibility = calendar || deadlines || tasks || workspace == Workspace.Quadrants || workspace == Workspace.Kanban || workspace == Workspace.Timeline ? Visibility.Collapsed : Visibility.Visible;
+        TaskWorkspace.Visibility = tasks ? Visibility.Visible : Visibility.Collapsed;
+        QuadrantWorkspace.Visibility = workspace == Workspace.Quadrants ? Visibility.Visible : Visibility.Collapsed;
+        KanbanWorkspace.Visibility = workspace == Workspace.Kanban ? Visibility.Visible : Visibility.Collapsed;
+        TimelineWorkspace.Visibility = workspace == Workspace.Timeline ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Switching views saves pending edits, clears the search and the batch selection so nothing hidden can be changed by accident.
+    private void ShowScope(TaskQuery next, bool fromSearch = false)
+    {
+        if (!FlushDetail("无法切换视图")) { RenderNavigation(); return; }
+        if (!fromSearch) ClearSearch();
+        searchTimer.Stop();        selected.Clear();
+        scope = next;
+        query = next with { Sort = (TaskSort)Math.Max(0, SortBox.SelectedIndex), Descending = ReverseButton.IsChecked == true,
+            ShowCompleted = ShowCompleted.IsChecked == true, FilterTag = filterTag, Quadrant = filterQuadrant };
+        if (!query.IsSearch) previousScope = next;
+        workspace = Workspace.Tasks;
+        SetStatus(query.IsSearch ? $"搜索「{query.Search}」：标题、备注、子任务、清单名或标签匹配的任务。"
+            : query.ListId is { } list ? $"清单「{Organization.ListName(schedule.State, list)}」。点击任务在右侧编辑，双击行可安排时间块。"
+            : "点击任务在右侧查看和编辑，改动会自动保存。勾选左侧方框可批量操作。");
+        RefreshAll();
+    }
+
+    private void ShowWorkspace(Workspace next, string status)
+    {
+        if (!FlushDetail("无法切换视图")) { RenderNavigation(); return; }
+        ClearSearch();
+        // Leaving the search results for a calendar or workflow view also drops the search scope itself, so a late
+        // timer tick or an emptied search box cannot pull the user back to the results or to the previous list.
+        scope = previousScope;
+        selected.Clear();
+        workspace = next;
+        SetStatus(status);
+        RefreshAll();
+    }
+
+    // A list, tag or filter tag that no longer exists falls back to a view that still shows tasks.
+    // Stale filters are dropped before the query is rebuilt so the rebuilt query never carries them.
+    private void ValidateScope()
+    {
+        var lists = schedule.State.ListItems.Select(list => list.Id).ToHashSet();
+        var tags = schedule.State.TagItems.Select(tag => tag.Id).ToHashSet();
+        scope = Repair(scope, lists, tags);
+        previousScope = Repair(previousScope, lists, tags);
+        if (filterTag is { } filter && !tags.Contains(filter)) filterTag = null;
+        UpdateFilterLabel();
+        RebuildQuery();
+
+        static TaskQuery Repair(TaskQuery query, HashSet<Guid> lists, HashSet<Guid> tags) => query switch
+        {
+            { ListId: { } list } when !lists.Contains(list) => TaskQuery.ForSmart(SmartList.All),
+            { TagId: { } tag } when !tags.Contains(tag) => TaskQuery.ForSmart(SmartList.All),
+            _ => query
+        };
+    }
+
+    private void RebuildQuery() =>
+        query = scope with { Sort = (TaskSort)Math.Max(0, SortBox.SelectedIndex), Descending = ReverseButton.IsChecked == true,
+            ShowCompleted = ShowCompleted.IsChecked == true, FilterTag = filterTag, Quadrant = filterQuadrant };
+
+    internal void RefreshOptions()
+    {
+        ValidateScope();
+        Ui.TryAction(() => schedule.SavePreferences(schedule.Settings with
+        {
+            TaskSortOrder = query.Sort, TaskSortDescending = query.Descending, ShowCompletedTasks = query.ShowCompleted
+        }), this);
+        if (workspace == Workspace.Tasks) RenderTaskList(scrollToTop: false);
+    }
+
+    // ---- Search ----
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchHint.Visibility = SearchBox.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        searchTimer.Stop();
+        searchTimer.Start();
+    }
+
+    private void SearchBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape) return;
+        SearchBox.Clear();
+        e.Handled = true;
+    }
+
+    // Explicit navigation drops a pending search so a timer firing later cannot pull the user back.
+    private void ClearSearch()
+    {
+        SearchBox.Clear();
+        // Clearing raises TextChanged, which restarts the search timer; cancel it afterwards.
+        searchTimer.Stop();
+        SearchHint.Visibility = Visibility.Visible;
+    }
+
+    private void ApplySearch()
+    {
+        var text = SearchBox.Text.Trim();
+        if (text.Length == 0)
+        {
+            if (workspace == Workspace.Tasks && scope.IsSearch) ShowScope(previousScope, fromSearch: true);
             return;
         }
-        if (workspace is Workspace.Inbox or Workspace.MyDay)
-        {
-            RenderWorkflow(DateOnly.FromDateTime(DateTime.Today));
-            if (scrollToMorning) WorkflowScroll.ScrollToTop();
-            return;
-        }
-
-        var (first, end) = ActiveRange();
-        var month = view == ViewMode.Month;
-        ViewTitle.Text = view switch { ViewMode.Month => "月计划", ViewMode.Week => "周计划", _ => first == DateTime.Today ? "今天" : "日计划" };
-        RangeTitle.Text = view switch
-        {
-            ViewMode.Month => $"{first:yyyy年M月}",
-            ViewMode.Week => $"{first:yyyy年M月d日} – {end.AddDays(-1):M月d日}",
-            _ => $"{first:yyyy年M月d日}  {CalendarDates.Day(first)}"
-        };
-        TimelineHeader.Visibility = CalendarScroll.Visibility = month ? Visibility.Collapsed : Visibility.Visible;
-        MonthScroll.Visibility = month ? Visibility.Visible : Visibility.Collapsed;
-        var allEntries = schedule.Entries(first, end);
-
-        if (month)
-        {
-            DeadlineStrip.Visibility = Visibility.Collapsed;
-            UpdateCaption(allEntries.Length, schedule.Deadlines(first, end).Sum(group => group.Count()));
-            RenderMonth();
-            if (scrollToMorning) MonthScroll.ScrollToTop();
-            RefreshTodos();
-            return;
-        }
-
-        var days = (end - first).Days;
-        var slices = Enumerable.Range(0, days).Select(index => DayEntries(first.AddDays(index), allEntries)).ToArray();
-        var rendered = slices.SelectMany(items => items).ToArray();
-        var firstHour = Math.Min(7, rendered.Length > 0 ? rendered.Min(item => item.Start.Hour) : 7);
-        var lastHour = Math.Max(22, rendered.Length > 0 ? rendered.Max(item => item.End.TimeOfDay == TimeSpan.Zero ? 24
-            : (int)Math.Ceiling(item.End.TimeOfDay.TotalHours)) : 22);
-        var height = (lastHour - firstHour) * HourHeight;
-        firstVisibleHour = firstHour;
-        lastVisibleHour = lastHour;
-        RebuildColumns(DayHeadings, days);
-        RebuildColumns(CalendarBody, days);
-        var deadlineCount = RefreshDeadlines(first, days);
-        UpdateCaption(allEntries.Length, deadlineCount);
-        CalendarBody.Height = height;
-        AddColumn(CalendarBody, Hours(firstHour, lastHour), 0);
-
-        for (var index = 0; index < days; index++)
-        {
-            var currentDay = first.AddDays(index);
-            AddColumn(DayHeadings, DayHeader(currentDay), index + 1);
-            AddColumn(CalendarBody, DayCanvas(currentDay, firstHour, lastHour, slices[index], allEntries), index + 1);
-        }
-        UpdateCurrentTime(DateTime.Now);
-        RefreshTodos();
-        if (scrollToMorning)
-            Dispatcher.BeginInvoke(() => CalendarScroll.ScrollToVerticalOffset(Math.Max(0, 8 - firstHour) * HourHeight), DispatcherPriority.Loaded);
+        ShowScope(TaskQuery.ForSearch(text), fromSearch: true);
     }
 
-    private (DateTime Start, DateTime End) ActiveRange()
+    // ---- Layout ----
+
+    private void ApplyLayout()
     {
-        var start = CalendarDates.PeriodStart(date, view);
-        return (start, view switch
-        {
-            ViewMode.Month => start.AddMonths(1),
-            ViewMode.Week => start.AddDays(7),
-            _ => start.AddDays(1)
-        });
+        SetSidebar(schedule.Settings.SidebarCollapsed);
+        SetDetailPane(schedule.Settings.DetailCollapsed);
     }
 
-    private void UpdateCaption(int entries, int deadlines) =>
-        CalendarCaption.Text = $"{entries} 项日程" + (deadlines > 0 ? $" · {deadlines} 项截止" : "");
-
-    private void RenderMonth()
+    // Both side columns are capped so the centre keeps room for its controls at the minimum window width.
+    private void ConstrainColumns()
     {
-        var (start, weeks) = CalendarDates.MonthGrid(date);
-        var end = start.AddDays(weeks * 7);
-        var entries = schedule.Entries(start, end);
-        var deadlines = schedule.Deadlines(start, end);
-        MonthBody.Children.Clear();
-        MonthBody.RowDefinitions.Clear();
-        MonthBody.ColumnDefinitions.Clear();
-        MonthBody.MinHeight = 32 + weeks * 85;
-        MonthBody.RowDefinitions.Add(new() { Height = new(32) });
-        for (var index = 0; index < weeks; index++) MonthBody.RowDefinitions.Add(new());
-        for (var column = 0; column < 7; column++)
-        {
-            MonthBody.ColumnDefinitions.Add(new());
-            var caption = Ui.Text(CalendarDates.Days[column], 12, bold: true);
-            caption.Foreground = Ui.ThemeBrush("Muted");
-            caption.HorizontalAlignment = HorizontalAlignment.Center;
-            caption.VerticalAlignment = VerticalAlignment.Center;
-            AddColumn(MonthBody, new Border { Child = caption, Background = Ui.ThemeBrush("SubtleSurface"),
-                BorderBrush = Ui.ThemeBrush("GridLine"), BorderThickness = new(0, 1, 0, 1) }, column);
-        }
-
-        for (var cell = 0; cell < weeks * 7; cell++)
-        {
-            var day = start.AddDays(cell);
-            var items = deadlines[DateOnly.FromDateTime(day)].Select(todo => new MonthItem(todo.Title, "截止", todo.DeadlineLabel,
-                TodoPalette.For(todo), false, () => OpenTodo(todo.Id))).Concat(DayEntries(day, entries).Select(item =>
-                new MonthItem(item.Entry.Title, item.Entry.Start < day ? "续" : $"{item.Start:HH:mm}",
-                    CalendarDates.Interval(item.Entry.Start, item.Entry.End), item.Entry.Color, item.Entry.Done,
-                    () => EditEntry(item.Entry.Key)))).ToArray();
-            var dayCell = MonthCell(day, items);
-            Grid.SetRow(dayCell, cell / 7 + 1);
-            AddColumn(MonthBody, dayCell, cell % 7);
-        }
+        if (ActualWidth <= 0) return;
+        var available = ActualWidth - 14;
+        var detail = detailCollapsed ? 0 : Math.Max(DetailMin, DetailColumn.Width.Value);
+        var nav = sidebarCollapsed ? 0 : Math.Max(SidebarMin, NavColumn.Width.Value);
+        NavColumn.MaxWidth = Math.Min(SidebarMax, Math.Max(SidebarMin, available - detail - CenterMin));
+        DetailColumn.MaxWidth = Math.Min(DetailMax, Math.Max(DetailMin, available - nav - CenterMin));
+        // Follow the preferred widths whenever the window offers room for them.
+        if (!sidebarCollapsed) NavColumn.Width = new GridLength(Math.Min(sidebarWidth, NavColumn.MaxWidth));
+        if (!detailCollapsed) DetailColumn.Width = new GridLength(Math.Min(detailWidth, DetailColumn.MaxWidth));
+        UpdateTodoPanelLayout();
     }
 
-    private Border MonthCell(DateTime day, MonthItem[] items)
+    private void SetSidebar(bool collapsed)
     {
-        var today = day == DateTime.Today;
-        var currentMonth = day.Month == date.Month;
-        var content = new DockPanel { Margin = new(3, 2, 3, 2) };
-        var heading = new Button { Content = day.Day.ToString(), Width = 27, MinHeight = 25, Padding = new(2),
-            HorizontalAlignment = HorizontalAlignment.Left, Foreground = Ui.ThemeBrush(today ? "Surface" : currentMonth ? "Ink" : "Muted"),
-            Style = (Style)FindResource(today ? "PrimaryButton" : "QuietButton"), ToolTip = $"打开 {day:M月d日} 的日视图" };
-        System.Windows.Automation.AutomationProperties.SetName(heading, $"打开 {day:M月d日} 日视图");
-        Ui.BindDateButton(heading, () => OpenDate(day, null), () => AddTodo(day));
-        DockPanel.SetDock(heading, Dock.Top);
-        content.Children.Add(heading);
-
-        var list = new StackPanel { Margin = new(1, 1, 1, 0) };
-        const int maxPreview = 2;
-        foreach (var item in items.Take(maxPreview))
-        {
-            var text = Ui.Text($"{item.Prefix} {item.Title}", 12);
-            if (item.Done) text.TextDecorations = TextDecorations.Strikethrough;
-            text.TextTrimming = TextTrimming.CharacterEllipsis;
-            var button = new Button { Content = text, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                BorderThickness = new(0), Padding = new(3, 1, 3, 1), MinHeight = 18, Margin = new(0, 0, 0, 1),
-                Background = item.Color is { } color ? Ui.TaskFill(color) : Ui.ThemeBrush("SubtleSurface"),
-                ToolTip = $"{item.Title}\n{item.Detail}" };
-            System.Windows.Automation.AutomationProperties.SetName(button, $"{item.Title}，{item.Detail}");
-            button.Click += (_, _) => item.Open();
-            list.Children.Add(button);
-        }
-
-        if (items.Length > maxPreview)
-        {
-            var more = new Button { Content = $"+{items.Length - maxPreview} 项", MinHeight = 16, Padding = new(3, 0, 3, 0),
-                HorizontalAlignment = HorizontalAlignment.Left, Foreground = Ui.ThemeBrush("Muted"), FontSize = 10,
-                Style = (Style)FindResource("QuietButton"), ToolTip = "查看这一天的全部事项" };
-            more.Click += (_, _) => OpenDate(day, null);
-            list.Children.Add(more);
-        }
-        content.Children.Add(list);
-        var surface = new Border { Child = content, Background = Ui.ThemeBrush(today ? "TodaySurface" : currentMonth ? "Surface" : "SubtleSurface"),
-            BorderBrush = Ui.ThemeBrush("GridLine"), BorderThickness = new(0, 0, 1, 1), ClipToBounds = true };
-        Ui.OnBackgroundDoubleClick(surface, _ => AddTodo(day));
-        return surface;
+        sidebarCollapsed = collapsed;
+        NavColumn.MinWidth = collapsed ? 0 : SidebarMin;
+        NavColumn.Width = new GridLength(collapsed ? 0 : sidebarWidth);
+        NavigationPanel.Visibility = NavSplitter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        ExpandSidebarButton.Visibility = collapsed ? Visibility.Visible : Visibility.Collapsed;
+        ConstrainColumns();
     }
 
-    private int RefreshDeadlines(DateTime first, int days)
+    private void SetDetailPane(bool collapsed)
     {
-        var deadlines = schedule.Deadlines(first, first.AddDays(days));
-        DeadlineStrip.Visibility = deadlines.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (deadlines.Count == 0) { DeadlineHeadings.Children.Clear(); return 0; }
-        RebuildColumns(DeadlineHeadings, days);
-        var label = Ui.Text("截止", 11, bold: true);
-        label.Foreground = Ui.ThemeBrush("Muted");
-        label.HorizontalAlignment = HorizontalAlignment.Center;
-        label.VerticalAlignment = VerticalAlignment.Center;
-        AddColumn(DeadlineHeadings, label, 0);
-        for (var index = 0; index < days; index++)
+        detailCollapsed = collapsed;
+        DetailColumn.MinWidth = collapsed ? 0 : DetailMin;
+        DetailColumn.Width = new GridLength(collapsed ? 0 : detailWidth);
+        DetailPanel.Visibility = DetailSplitter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        ConstrainColumns();
+    }
+
+    private void ToggleSidebar_Click(object sender, RoutedEventArgs e)
+    {
+        SetSidebar(!sidebarCollapsed);
+        SaveLayout();
+    }
+
+    // The narrow list beside the calendar is optional. The user's choice is remembered, but the list is only shown while
+    // the centre column has room for seven readable day columns next to it. When there is less, the detail pane may give
+    // way temporarily, but only inside the calendar view: the saved preference is untouched, the pane returns when the
+    // list closes, when the user leaves the calendar view or opens a task, and if even that is not enough the list stays
+    // hidden until the window offers room again.
+    private bool todoPanelWanted;
+    private bool todoPanelShown;
+    private bool todoPanelHidesDetail;
+    // Set when the user explicitly opened the detail pane; the calendar list must not hide it again until the user leaves
+    // the calendar view or turns the list off.
+    private bool detailPinnedByUser;
+    private bool updatingTodoPanel;
+    // The detail pane's state as the user chose it; the temporary yield above never changes it.
+    private bool detailPreferredCollapsed;
+    private const double TodoPanelCentreMin = 780;
+
+    // Width the centre column has with the given side columns shown, using the widths the user chose for them
+    // (the current widths may be zero because a column is collapsed right now).
+    private double CentreWidth(bool sidebar, bool detail) =>
+        ActualWidth - (sidebar ? Math.Max(SidebarMin, sidebarWidth) : 0) - (detail ? Math.Max(DetailMin, detailWidth) : 0) - 14 - 36;
+
+    private void SetTodoPanel(bool wanted)
+    {
+        var changed = todoPanelWanted != wanted;
+        todoPanelWanted = wanted;
+        if (!wanted) detailPinnedByUser = false;
+        // The toggle shows the user's choice even while the list itself is temporarily hidden.
+        if (TodoPanelToggle.IsChecked != wanted) TodoPanelToggle.IsChecked = wanted;
+        UpdateTodoPanelLayout();
+        if (wanted && !todoPanelShown)
+            SetStatus(changed
+                ? "窗口较窄，暂时无法在日历旁显示待办列表。加宽窗口、收起导航栏或详情栏后会自动显示。"
+                : "空间不足，待办列表暂时隐藏。加宽窗口、收起导航栏或详情栏后会自动显示。");
+    }
+
+    // Re-evaluated after every change that can alter the centre width or the view: window resize, splitter drags,
+    // collapsing or expanding the side columns, opening a task and switching views.
+    private void UpdateTodoPanelLayout()
+    {
+        if (updatingTodoPanel) return;
+        updatingTodoPanel = true;
+        try
         {
-            var day = first.AddDays(index);
-            var items = new StackPanel { Margin = new(3, 3, 3, 3) };
-            foreach (var todo in deadlines[DateOnly.FromDateTime(day)])
+            var sidebar = !sidebarCollapsed;
+            var inCalendar = todoPanelWanted && workspace == Workspace.Calendar;
+            if (!inCalendar) detailPinnedByUser = false;
+            var show = inCalendar && CentreWidth(sidebar, !detailCollapsed) >= TodoPanelCentreMin;
+            // Keep an existing yield only while the detail pane still would not fit; otherwise the pane comes back.
+            var yieldDetail = show && todoPanelHidesDetail && CentreWidth(sidebar, true) < TodoPanelCentreMin;
+            if (inCalendar && !show && !detailPinnedByUser && !detailCollapsed && CentreWidth(sidebar, false) >= TodoPanelCentreMin)
             {
-                var color = TodoPalette.For(todo);
-                var caption = Ui.Text((todo.DueTime is { } time ? $"{time:HH:mm} " : "") + todo.Title, 12, bold: true);
-                caption.TextTrimming = TextTrimming.CharacterEllipsis;
-                var button = new Button { Content = caption, MinHeight = 22, Padding = new(4, 2, 4, 2), Margin = new(0, 0, 0, 2),
-                    Background = color is null ? Ui.ThemeBrush("Surface") : Ui.TaskFill(color),
-                    BorderThickness = color is null ? new(1) : new(2, 0, 0, 0), BorderBrush = color is null ? Ui.ThemeBrush("Line") : Ui.Brush(color.Swatch),
-                    HorizontalContentAlignment = HorizontalAlignment.Stretch, ToolTip = $"{todo.Title}\n{todo.Due:M/d} {todo.DeadlineLabel}" };
-                System.Windows.Automation.AutomationProperties.SetName(button, $"{todo.Title}，{todo.DeadlineLabel}");
-                button.Click += (_, _) => OpenTodo(todo.Id);
-                items.Children.Add(button);
+                show = true;
+                yieldDetail = true;
             }
-            var column = new ScrollViewer { MaxHeight = 84, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Background = Brushes.Transparent, Content = items };
-            Ui.OnBackgroundDoubleClick(column, _ => AddTodo(day));
-            AddColumn(DeadlineHeadings, column, index + 1);
-        }
-        return deadlines.Sum(group => group.Count());
-    }
-
-    private static void RebuildColumns(Grid grid, int days)
-    {
-        grid.Children.Clear();
-        grid.ColumnDefinitions.Clear();
-        grid.ColumnDefinitions.Add(new() { Width = new(SidebarHourWidth) });
-        for (var index = 0; index < days; index++) grid.ColumnDefinitions.Add(new());
-    }
-
-    private static void AddColumn(Grid grid, UIElement element, int column)
-    {
-        Grid.SetColumn(element, column);
-        grid.Children.Add(element);
-    }
-
-    private Button DayHeader(DateTime day)
-    {
-        var today = day == DateTime.Today;
-        var dayLabel = Ui.Text(CalendarDates.Day(day), 12);
-        dayLabel.Foreground = Ui.ThemeBrush(today ? "Accent" : "Muted");
-        dayLabel.HorizontalAlignment = HorizontalAlignment.Center;
-        var number = Ui.Text(day.Day.ToString(), 17, bold: true);
-        if (today) number.Foreground = Ui.ThemeBrush("OnAccent");
-        number.HorizontalAlignment = HorizontalAlignment.Center;
-        number.VerticalAlignment = VerticalAlignment.Center;
-        var badge = new Border { Width = 29, Height = 29, CornerRadius = new(10), Child = number, Margin = new(0, 2, 0, 0),
-            Background = today ? Ui.ThemeBrush("Accent") : Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Center };
-        var title = new StackPanel();
-        title.Children.Add(dayLabel);
-        title.Children.Add(badge);
-        var button = new Button { Content = title, Background = Ui.ThemeBrush(today ? "TodaySurface" : "SubtleSurface"),
-            BorderThickness = new(0), Margin = new(2, 3, 2, 3), Padding = new(0, 4, 0, 4), MinHeight = 53,
-            ToolTip = $"{day:M月d日} {CalendarDates.Day(day)}" };
-        System.Windows.Automation.AutomationProperties.SetName(button, $"{(today ? "今天，" : "")}{CalendarDates.Day(day)} {day:M月d日}");
-        Ui.BindDateButton(button, () => OpenDate(day, null), () => AddTodo(day));
-        return button;
-    }
-
-    private static Canvas Hours(int from, int to)
-    {
-        var canvas = new Canvas { Background = Ui.ThemeBrush("SubtleSurface") };
-        for (var hour = from; hour < to; hour++)
-        {
-            var label = Ui.Text($"{hour:00}:00", 11);
-            label.Foreground = Ui.ThemeBrush("Muted");
-            Canvas.SetLeft(label, 8);
-            Canvas.SetTop(label, (hour - from) * HourHeight + 4);
-            canvas.Children.Add(label);
-        }
-        return canvas;
-    }
-
-    private Canvas DayCanvas(DateTime day, int from, int to, DaySlice[] items, CalendarEntry[] allEntries)
-    {
-        var today = day == DateTime.Today;
-        var canvas = new Canvas { AllowDrop = true, ClipToBounds = true, Background = Ui.ThemeBrush(today ? "TodaySurface" : "Surface") };
-        Ui.OnBackgroundDoubleClick(canvas, point => AddTodo(day, eventStart: AtPosition(day, from, point.Y)));
-        canvas.DragOver += (_, args) =>
-        {
-            args.Effects = args.Data.GetDataPresent(typeof(DragEntry)) ? DragDropEffects.Move : DragDropEffects.None;
-            args.Handled = true;
-        };
-        canvas.Drop += (_, args) =>
-        {
-            if (args.Data.GetData(typeof(DragEntry)) is not DragEntry drag) return;
-            var start = AtPosition(day, from, args.GetPosition(canvas).Y - drag.OffsetHours * HourHeight);
-            MoveEntry(drag.Entry, start);
-            args.Handled = true;
-        };
-
-        var vertical = new Border { Width = 1, Height = (to - from) * HourHeight, Background = Ui.ThemeBrush("GridLine"), IsHitTestVisible = false };
-        canvas.Children.Add(vertical);
-        var horizontal = new List<Border>();
-        for (var hour = from; hour < to; hour++)
-        {
-            var line = new Border { Height = 1, Background = Ui.ThemeBrush("GridLine"), IsHitTestVisible = false };
-            Canvas.SetTop(line, (hour - from) * HourHeight);
-            canvas.Children.Add(line);
-            horizontal.Add(line);
-        }
-
-        var indicator = today ? TimeIndicator() : null;
-        if (indicator is not null)
-        {
-            currentTimeLine = indicator;
-            Panel.SetZIndex(indicator, 1);
-            canvas.Children.Add(indicator);
-        }
-
-        var cards = new List<(FrameworkElement Card, int Lane, int Count)>();
-        var current = 0;
-        while (current < items.Length)
-        {
-            var next = current;
-            var groupEnd = items[current].End;
-            var lanes = new List<DateTime>();
-            var group = new List<(DaySlice Slice, int Lane)>();
-            while (next < items.Length && items[next].Start < groupEnd)
+            if (!show) yieldDetail = false;
+            if (yieldDetail && !detailCollapsed)
             {
-                var item = items[next++];
-                var lane = lanes.FindIndex(time => time <= item.Start);
-                if (lane < 0) { lane = lanes.Count; lanes.Add(item.End); }
-                else lanes[lane] = item.End;
-                if (item.End > groupEnd) groupEnd = item.End;
-                group.Add((item, lane));
+                todoPanelHidesDetail = true;
+                SetDetailPane(true);
             }
-            foreach (var (item, lane) in group)
+            else if (!yieldDetail && todoPanelHidesDetail)
             {
-                var conflict = !item.Entry.Done && allEntries.Any(other => other.Key != item.Entry.Key && !other.Done
-                    && CalendarDates.Overlaps(item.Entry.Start, item.Entry.End, other.Start, other.End));
-                var card = EntryCard(item, conflict);
-                Canvas.SetTop(card, (item.Start - day.AddHours(from)).TotalHours * HourHeight + 1);
-                canvas.Children.Add(card);
-                cards.Add((card, lane, lanes.Count));
+                todoPanelHidesDetail = false;
+                SetDetailPane(false);
             }
-            current = next;
+            if (show == todoPanelShown) return;
+            todoPanelShown = show;
+            TodoPanelColumn.MinWidth = show ? 228 : 0;
+            TodoPanelColumn.Width = show ? new GridLength(0.34, GridUnitType.Star) : new GridLength(0);
+            TodoPanelGap.Width = show ? new GridLength(16) : new GridLength(0);
+            TodoSidePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            TodoPanelToggle.ToolTip = todoPanelWanted && !show ? "空间不足，待办列表暂时隐藏。加宽窗口、收起导航栏或详情栏后会自动显示" : "显示或隐藏日历旁的待办列表";
         }
-
-        canvas.SizeChanged += (_, _) =>
+        finally
         {
-            foreach (var line in horizontal) line.Width = canvas.ActualWidth;
-            if (indicator is not null) indicator.Width = canvas.ActualWidth;
-            foreach (var (card, lane, count) in cards)
-            {
-                var width = canvas.ActualWidth / count;
-                card.Width = Math.Max(0, width - 4);
-                Canvas.SetLeft(card, width * lane + 2);
-            }
-        };
-        return canvas;
-    }
-
-    private Grid TimeIndicator()
-    {
-        var grid = new Grid { Height = 20, IsHitTestVisible = false };
-        grid.Children.Add(new Border { Height = 1.5, Background = Ui.ThemeBrush("Accent") });
-        var caption = Ui.Text("", 11, bold: true);
-        caption.Foreground = Ui.ThemeBrush("OnAccent");
-        currentTimeCaption = caption;
-        grid.Children.Add(new Border { Child = caption, CornerRadius = new(6), Background = Ui.ThemeBrush("Accent"),
-            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Padding = new(4, 1, 4, 1) });
-        return grid;
-    }
-
-    private Button EntryCard(DaySlice item, bool conflict)
-    {
-        var entry = item.Entry;
-        var duration = (item.End - item.Start).TotalHours * HourHeight;
-        var fill = entry.Color is { } color ? Ui.TaskFill(color) : Ui.ThemeBrush(entry.Key.IsBlock ? "BlockSurface" : "EventSurface");
-        var stripe = entry.Color is { } marked ? Ui.Brush(marked.Swatch) : Ui.ThemeBrush(entry.Key.IsBlock ? "ControlLine" : "Accent");
-        var caption = Ui.Text((conflict ? "! " : entry.Locked ? "· " : "") + entry.Title, 12, bold: true);
-        if (entry.Done) caption.TextDecorations = TextDecorations.Strikethrough;
-        caption.TextTrimming = TextTrimming.CharacterEllipsis;
-        var content = new StackPanel { ClipToBounds = true };
-        content.Children.Add(caption);
-        var card = new Button { Content = content, Background = fill, BorderBrush = conflict ? Ui.ThemeBrush("Danger") : stripe,
-            BorderThickness = new(3, 0, 0, 0), Padding = new(4, 0, 3, 0), MinHeight = 0, Height = Math.Max(14, duration - 2),
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Center,
-            ToolTip = $"{entry.Title}\n{CalendarDates.Interval(entry.Start, entry.End)}" + (conflict ? "\n与其他日程冲突" : "") };
-        if (duration >= 34)
-        {
-            var time = Ui.Text($"{item.Start:HH:mm}", 11);
-            content.Children.Add(time);
-            card.SizeChanged += (_, args) => time.Text = args.NewSize.Width >= 80
-                ? $"{item.Start:HH:mm}–{item.End:HH:mm}" : $"{item.Start:HH:mm}";
-        }
-        System.Windows.Automation.AutomationProperties.SetName(card, entry.Title);
-        card.Click += (_, _) => EditEntry(entry.Key);
-        Point? origin = null;
-        card.PreviewMouseLeftButtonDown += (_, args) => origin = args.GetPosition(card);
-        card.PreviewMouseLeftButtonUp += (_, _) => origin = null;
-        card.PreviewMouseMove += (_, args) =>
-        {
-            if (args.LeftButton != MouseButtonState.Pressed || origin is not Point point) return;
-            var vector = args.GetPosition(card) - point;
-            if (Math.Abs(vector.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(vector.Y) < SystemParameters.MinimumVerticalDragDistance) return;
-            origin = null;
-            DragDrop.DoDragDrop(card, new DragEntry(entry, (item.Start - entry.Start).TotalHours + point.Y / HourHeight), DragDropEffects.Move);
-        };
-        return card;
-    }
-
-    private static DaySlice[] DayEntries(DateTime day, IEnumerable<CalendarEntry> entries) => entries
-        .Where(item => CalendarDates.Overlaps(day, day.AddDays(1), item.Start, item.End))
-        .Select(item => new DaySlice(item, item.Start < day ? day : item.Start, item.End > day.AddDays(1) ? day.AddDays(1) : item.End))
-        .OrderBy(item => item.Start).ThenByDescending(item => item.End).ToArray();
-
-    private static DateTime AtPosition(DateTime day, int from, double y) =>
-        day.AddMinutes(Math.Clamp((int)Math.Round((from + y / HourHeight) * 4) * 15, 0, 23 * 60 + 45));
-
-    private void RefreshTodos()
-    {
-        TodoList.Children.Clear();
-        var filter = TodoFilter.SelectedIndex - 1;
-        var todos = schedule.State.Todos.Where(item => !item.Done || ShowCompleted.IsChecked == true)
-            .Where(item => filter < 0 || (int)item.Quadrant == filter).OrderBy(item => item.Quadrant).ThenBy(item => item.Done)
-            .ThenBy(item => item.Deadline ?? DateTime.MaxValue).ThenBy(item => item.Title, StringComparer.CurrentCulture).ToArray();
-        if (todos.Length == 0)
-        {
-            var empty = Ui.Text(filter < 0 ? "暂无待办" : "此分类暂无待办", 13);
-            empty.Foreground = Ui.ThemeBrush("Muted");
-            empty.Margin = new(0, 10, 0, 0);
-            TodoList.Children.Add(empty);
-        }
-
-        TodoQuadrant? previous = null;
-        foreach (var todo in todos)
-        {
-            if (previous != todo.Quadrant)
-            {
-                var group = Ui.Text(TodoQuadrants.Label(todo.Quadrant), 12, bold: true);
-                group.Foreground = Ui.ThemeBrush("Muted");
-                group.Margin = new(1, previous is null ? 2 : 13, 0, 5);
-                TodoList.Children.Add(group);
-                previous = todo.Quadrant;
-            }
-
-            var color = TodoPalette.For(todo);
-            var form = new Grid { Margin = new(2, 2, 4, 2) };
-            form.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            form.ColumnDefinitions.Add(new());
-            form.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-            AddColumn(form, TodoCompletion(todo), 0);
-            var title = Ui.Text(todo.Title, 13, bold: true);
-            title.TextTrimming = TextTrimming.CharacterEllipsis;
-            if (todo.Done)
-            {
-                title.Foreground = Ui.ThemeBrush("Muted");
-                title.TextDecorations = TextDecorations.Strikethrough;
-            }
-            var caption = new StackPanel();
-            caption.Children.Add(title);
-            var details = new List<string>();
-            if (todo.Due is { } due) details.Add($"{due:M/d} {todo.DeadlineLabel}");
-            if (todo.Minutes is int minutes) details.Add($"{minutes} 分钟");
-            if (todo.Checklist.Length > 0) details.Add($"子任务 {todo.Checklist.Count(item => item.Done)}/{todo.Checklist.Length}");
-            if (details.Count > 0)
-            {
-                var detail = Ui.Text(string.Join(" · ", details), 11);
-                detail.Foreground = Ui.ThemeBrush("Muted");
-                detail.TextWrapping = TextWrapping.Wrap;
-                caption.Children.Add(detail);
-            }
-            var edit = new Button { Content = caption, Padding = new(5, 5, 4, 5), ToolTip = string.IsNullOrWhiteSpace(todo.Notes)
-                    ? todo.Title : $"{todo.Title}\n{todo.Notes}", Style = (Style)FindResource("QuietButton"),
-                MinHeight = 46, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-            System.Windows.Automation.AutomationProperties.SetName(edit, todo.Title);
-            edit.Click += (_, _) => EditTodo(todo, existing: true);
-            AddColumn(form, edit, 1);
-            if (!todo.Done)
-            {
-                var add = new Button { Content = "\uE710", FontFamily = (FontFamily)FindResource("SymbolFont"), FontSize = 11,
-                    Foreground = Ui.ThemeBrush("Accent"), Style = (Style)FindResource("QuietButton"), MinHeight = 28, Width = 27,
-                    Padding = new(2), VerticalAlignment = VerticalAlignment.Center,
-                    ToolTip = "手动安排时间块" };
-                System.Windows.Automation.AutomationProperties.SetName(add, $"安排 {todo.Title}");
-                add.Click += (_, _) =>
-                {
-                    var start = DefaultStart(date);
-                    EditBlock(todo, new(Guid.NewGuid(), todo.Id, start, start.AddMinutes(todo.Minutes ?? 30), true, false, 10), existing: false);
-                };
-                AddColumn(form, add, 2);
-            }
-            var shell = new Grid();
-            shell.Children.Add(form);
-            if (color is not null) shell.Children.Add(new Border { Width = 3, Height = 21, HorizontalAlignment = HorizontalAlignment.Left,
-                VerticalAlignment = VerticalAlignment.Center, CornerRadius = new(2), Background = Ui.Brush(color.Swatch), IsHitTestVisible = false });
-            TodoList.Children.Add(new Border { Background = Ui.ThemeBrush("Surface"), BorderBrush = Ui.ThemeBrush("Line"),
-                BorderThickness = new(1), CornerRadius = new(8), Margin = new(0, 0, 0, 6), Child = shell });
+            updatingTodoPanel = false;
         }
     }
 
-    private CheckBox TodoCompletion(TodoItem todo)
+    // An explicit request to show the detail pane (opening a task or the toggle) always wins over the calendar list.
+    private void ReclaimDetailPane()
     {
-        var done = new CheckBox { IsChecked = todo.Done, VerticalAlignment = VerticalAlignment.Center,
-            Style = (Style)FindResource("CompletionCheckBox") };
-        System.Windows.Automation.AutomationProperties.SetName(done, $"完成 {todo.Title}");
-        done.Click += (_, _) =>
-        {
-            if (!Ui.TryAction(() => schedule.Save(todo with { Done = done.IsChecked == true }), this)) done.IsChecked = todo.Done;
-        };
-        return done;
+        todoPanelHidesDetail = false;
+        detailPinnedByUser = true;
     }
 
-    private DateTime DefaultStart(DateTime day)
+    private void TodoPanelToggle_Changed(object sender, RoutedEventArgs e)
     {
-        if (day.Date != DateTime.Today) return day.Date.AddHours(schedule.Settings.WorkStart);
-        var now = DateTime.Now;
-        return now.Date.AddMinutes(Math.Min(23 * 60 + 45, (int)Math.Ceiling(now.TimeOfDay.TotalMinutes / 15) * 15));
+        SetTodoPanel(TodoPanelToggle.IsChecked == true);
+        Ui.TryAction(() => schedule.SavePreferences(schedule.Settings with { CalendarTodoPanel = TodoPanelToggle.IsChecked == true }), this);
     }
 
-    private void AddEvent(DateTime start) => EditEvent(new(Guid.NewGuid(), "", start, start.AddHours(1), "", 15), existing: false);
+    private void ToggleDetail_Click(object sender, RoutedEventArgs e)
+    {
+        ReclaimDetailPane();
+        SetDetailPane(!detailCollapsed);
+        detailPreferredCollapsed = detailCollapsed;
+        SaveLayout();
+    }
+
+    private void NavSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        sidebarWidth = Math.Clamp(NavColumn.ActualWidth, SidebarMin, SidebarMax);
+        SaveLayout();
+    }
+
+    private void DetailSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        detailWidth = Math.Clamp(DetailColumn.ActualWidth, DetailMin, DetailMax);
+        SaveLayout();
+    }
+
+    private void SaveLayout() => Ui.TryAction(() => schedule.SavePreferences(schedule.Settings with
+    {
+        SidebarWidth = sidebarWidth, SidebarCollapsed = sidebarCollapsed, DetailWidth = detailWidth, DetailCollapsed = detailPreferredCollapsed
+    }), this);
+
+    // ---- Task entry points ----
 
     internal void AddTodo(DateTime? day = null, Window? owner = null, DateTime? eventStart = null)
     {
@@ -580,24 +474,43 @@ public partial class MainWindow : Window
             createEvent: eventStart is { } start ? () => AddEvent(start) : null);
     }
 
+    private void AddEvent(DateTime start) => EditEvent(new(Guid.NewGuid(), "", start, start.AddHours(1), "", 15), existing: false);
+
     private void EditEvent(CalendarEvent item, bool existing) => Editors.Calendar(this, item,
         updated => CheckConflict(new(updated.Id, false), updated.Start, updated.End) && Save(() => schedule.Save(updated), "固定日程已保存。"),
         existing ? () => { schedule.Delete(new(item.Id, false)); SetStatus("已移除固定日程。"); } : null);
 
-    private void EditTodo(TodoItem item, bool existing, Window? owner = null, Action? createEvent = null) => Editors.Todo(owner ?? this, item,
+    private void EditTodo(TodoItem item, bool existing, Window? owner = null, Action? createEvent = null) => Editors.Todo(owner ?? this, schedule, item,
         updated => Save(() => schedule.Save(updated), "待办已保存。", owner),
         existing ? () => { schedule.DeleteTodo(item.Id); SetStatus("已移除待办和关联时间块。"); } : null, createEvent);
 
-    private void EditBlock(TodoItem todo, TimeBlock block, bool existing) => Editors.Block(this, todo, block,
-        updated => (updated.Done || CheckConflict(new(updated.Id, true), updated.Start, updated.End)) && Save(() => schedule.Save(updated), "时间块已保存。"),
-        existing ? () => { schedule.Delete(new(block.Id, true)); SetStatus("已移除时间块。"); } : null);
+    private void ScheduleBlock(TodoItem todo)
+    {
+        // Re-read after saving pending edits so the block dialog sees the current duration.
+        if (!FlushDetail("无法安排时间块") || schedule.Find(todo.Id) is not { } current) return;
+        var start = DefaultStart(date);
+        EditBlock(current, new(Guid.NewGuid(), current.Id, start, start.AddMinutes(current.Minutes ?? 30), true, false, 10), existing: false);
+    }
+
+    private void EditBlock(TodoItem todo, TimeBlock block, bool existing)
+    {
+        if (!FlushDetail("无法打开时间块")) return;
+        var owner = schedule.Find(todo.Id) ?? todo;
+        Editors.Block(this, owner, block,
+            updated => (updated.Done || CheckConflict(new(updated.Id, true), updated.Start, updated.End)) && Save(() => schedule.Save(updated), "时间块已保存。"),
+            existing ? () => { schedule.Delete(new(block.Id, true)); SetStatus("已移除时间块。"); } : null);
+    }
 
     private void EditEntry(EntryKey key)
     {
-        if (key.IsBlock)
+        if (key.IsExec)
+        {
+            if (schedule.Find(key.Id) is { } task) ShowDetail(task.Id);
+        }
+        else if (key.IsBlock)
         {
             var block = schedule.State.Blocks.FirstOrDefault(item => item.Id == key.Id);
-            if (block is not null) EditBlock(schedule.State.Todos.First(item => item.Id == block.TodoId), block, existing: true);
+            if (block is not null && schedule.Find(block.TodoId) is { } owner) EditBlock(owner, block, existing: true);
         }
         else if (schedule.State.Events.FirstOrDefault(item => item.Id == key.Id) is { } item) EditEvent(item, existing: true);
     }
@@ -613,10 +526,18 @@ public partial class MainWindow : Window
 
     private void MoveEntry(CalendarEntry entry, DateTime start)
     {
+        // Save pending detail edits first so the move works on the latest saved data and never loses typed input.
+        if (!FlushDetail("无法改期")) return;
+        if (entry.Key.IsExec)
+        {
+            // The execution window may have changed since the card was drawn; use its current length.
+            if (schedule.Find(entry.Key.Id) is not { HasExec: true } current) return;
+            entry = new(entry.Key, current.Title, current.ExecStart!.Value, current.ExecEnd!.Value, -1);
+        }
         if (entry.Start == start) return;
         var end = start + (entry.End - entry.Start);
         if (!entry.Done && !CheckConflict(entry.Key, start, end)) return;
-        Save(() => schedule.Move(entry.Key, start, end), entry.Key.IsBlock ? "时间块已改期并锁定。" : "固定日程已改期。");
+        Save(() => schedule.Move(entry.Key, start, end), entry.Key.IsExec ? "执行时段已改期。" : entry.Key.IsBlock ? "时间块已改期并锁定。" : "固定日程已改期。");
     }
 
     private bool Save(Action action, string message, Window? owner = null)
@@ -626,18 +547,31 @@ public partial class MainWindow : Window
         return true;
     }
 
-    private void ShiftDate(int direction)
+    private void ConfirmDelete(TodoItem todo)
     {
-        date = view == ViewMode.Month ? date.AddMonths(direction) : date.AddDays(direction * (view == ViewMode.Week ? 7 : 1));
-        RefreshCalendar(scrollToMorning: true);
+        if (!FlushDetail("无法删除")) return;
+        if (schedule.Find(todo.Id) is not { } current) return;
+        if (!Ui.Confirm(this, $"确定删除「{current.Title}」？关联的时间块会一并移除，可以在主窗口撤销。", "删除任务")) return;
+        detail.Discard();
+        if (Save(() => schedule.DeleteTodo(current.Id), "已删除任务。")) ShowDetailPlaceholder();
     }
+
+    private void ShowDetailPlaceholder()
+    {
+        currentId = null;
+        detail.Clear();
+        if (workspace == Workspace.Tasks) RenderTaskList(scrollToTop: false);
+    }
+
+    // ---- Header buttons ----
 
     private void ToggleWidget_Click(object sender, RoutedEventArgs e) => toggleWidget();
     private void Settings_Click(object sender, RoutedEventArgs e) => showSettings();
-    private void Undo_Click(object sender, RoutedEventArgs e) => Save(schedule.Undo, "已撤销上一次日程更改。");
-    private void Day_Click(object sender, RoutedEventArgs e) => ChangeView(ViewMode.Day);
-    private void Week_Click(object sender, RoutedEventArgs e) => ChangeView(ViewMode.Week);
-    private void Month_Click(object sender, RoutedEventArgs e) => ChangeView(ViewMode.Month);
+    private void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        if (!FlushDetail("无法撤销")) return;
+        Save(schedule.Undo, "已撤销上一次更改。");
+    }
     private void Previous_Click(object sender, RoutedEventArgs e) => ShiftDate(-1);
     private void Next_Click(object sender, RoutedEventArgs e) => ShiftDate(1);
     private void Today_Click(object sender, RoutedEventArgs e)
@@ -648,14 +582,19 @@ public partial class MainWindow : Window
 
     private void ChangeView(ViewMode mode)
     {
-        workspace = Workspace.Calendar;
         view = mode;
-        SetStatus(view == ViewMode.Month ? "双击日期格新建待办。单击日期查看当天。" : "双击空白时段新建待办。拖动日程卡片可以改期。");
-        RefreshCalendar(scrollToMorning: true);
+        ShowWorkspace(Workspace.Calendar, mode switch
+        {
+            ViewMode.Month => "双击日期格新建待办。单击日期查看当天；「截止」行同时标出当天截止和计划执行的任务。",
+            ViewMode.Year => "点击日期进入日视图，双击日期新建待办；有安排的日期下方有圆点。",
+            ViewMode.Agenda => $"从选中日期起列出 {AgendaDays} 天的执行时段、日程、截止和计划任务，每天显示工作负载。",
+            ViewMode.Day => "双击空白时段新建待办，也可以把任务从列表拖进来设置执行时段。拖动卡片可以改期。",
+            _ => "双击空白时段新建待办，也可以把任务从列表拖进来设置执行时段。拖动卡片可以改期；日期下方的细线是当天负载。"
+        });
     }
+
     private void NewEvent_Click(object sender, RoutedEventArgs e) => AddEvent(DefaultStart(date));
     private void NewTodo_Click(object sender, RoutedEventArgs e) => AddTodo();
-    private void Completed_Click(object sender, RoutedEventArgs e) => RefreshTodos();
 
     private void Plan_Click(object sender, RoutedEventArgs e)
     {
@@ -669,14 +608,10 @@ public partial class MainWindow : Window
                 if (first.Start < viewStart || first.Start >= viewEnd)
                 {
                     date = first.Start.Date;
-                    RefreshCalendar(scrollToMorning: true);
+                    RefreshCenter(scrollToMorning: true);
                 }
             }
             return true;
         });
     }
-
-    private sealed record DaySlice(CalendarEntry Entry, DateTime Start, DateTime End);
-    private sealed record DragEntry(CalendarEntry Entry, double OffsetHours);
-    private sealed record MonthItem(string Title, string Prefix, string Detail, TaskColor? Color, bool Done, Action Open);
 }

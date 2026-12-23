@@ -158,7 +158,7 @@ internal static class Editors
         }, delete, focus: title);
     }
 
-    internal static void Todo(Window owner, TodoItem item, Func<TodoItem, bool> save, Action? delete, Action? createEvent = null)
+    internal static void Todo(Window owner, ScheduleService schedule, TodoItem item, Func<TodoItem, bool> save, Action? delete, Action? createEvent = null)
     {
         var editor = new Editor(owner, delete is null ? "新建待办" : "编辑待办", 540);
         var title = editor.Input("标题", item.Title, 120);
@@ -166,6 +166,19 @@ internal static class Editors
         var dueTime = Editor.CreateTextBox(item.DueTime?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "", 5);
         editor.AddPair("截止日期（可选）", due, "截止时间 HH:mm（可选）", dueTime);
         var readReminders = AddDeadlineReminders(editor, due, item.Reminders);
+
+        var lists = schedule.State.ListItems.ToArray();
+        var listIndex = Array.FindIndex(lists, list => list.Id == item.ListId);
+        var listCombo = editor.Select("清单（可选）", new[] { "无清单" }.Concat(lists.Select(list => list.Name)).ToArray(), listIndex < 0 ? 0 : listIndex + 1, 180);
+        var tags = new WrapPanel { Margin = new(0, 2, 0, 2) };
+        foreach (var tag in schedule.State.TagItems)
+        {
+            var option = new CheckBox { Content = tag.Name, IsChecked = item.HasTag(tag.Id), Margin = new(0, 2, 14, 2), Tag = tag.Id };
+            if (tag.Color is not null) option.ToolTip = $"标签颜色：{tag.Color}";
+            tags.Children.Add(option);
+        }
+        if (tags.Children.Count == 0) tags.Children.Add(new TextBlock { Text = "还没有标签，可以在主窗口左侧创建。", Foreground = Ui.ThemeBrush("Muted"), Margin = new(0, 2, 0, 2) });
+        editor.Add("标签", tags);
 
         var quadrants = new ComboBox { ItemsSource = Enum.GetValues<TodoQuadrant>().Select(TodoQuadrants.Label).ToArray(),
             SelectedIndex = (int)item.Quadrant, MinHeight = 32 };
@@ -191,7 +204,8 @@ internal static class Editors
         notes.TextWrapping = TextWrapping.Wrap;
         notes.AcceptsReturn = true;
         notes.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        var checklist = new ChecklistEditor(item.Checklist);
+        // The task dialog can set subtask deadlines and reminders the same way as the detail pane.
+        var checklist = new ChecklistEditor(item.Checklist, sub => SubtaskDeadline(owner, sub.Title, sub));
         editor.Add("子任务", checklist);
         var done = editor.Check("待办已完成", item.Done);
         editor.Show(() =>
@@ -215,13 +229,66 @@ internal static class Editors
                 deadlineTime = enteredTime;
             }
             if (checklist.Read() is not Subtask[] subtasks) return editor.Error("请输入子任务标题，或移除空白的子任务。");
-            return save(item with { Title = title.Text.Trim(), Minutes = amount,
+            var chosenTags = tags.Children.OfType<CheckBox>().Where(option => option.IsChecked == true).Select(option => (Guid)option.Tag).ToArray();
+            var updated = item with { Title = title.Text.Trim(), Minutes = amount,
                 Due = due.SelectedDate is DateTime date ? DateOnly.FromDateTime(date) : null,
                 DueTime = deadlineTime, Quadrant = (TodoQuadrant)quadrants.SelectedIndex,
-                Color = colors.Children.OfType<RadioButton>().FirstOrDefault(option => option.IsChecked == true)?.Tag as string,
+                Color = SelectedColor(colors),
                 Notes = notes.Text.Trim(), Subtasks = subtasks, AllowSplit = split.IsChecked == true, Done = done.IsChecked == true,
-                AutoSchedule = autoSchedule.IsChecked == true, Reminders = readReminders() });
+                AutoSchedule = autoSchedule.IsChecked == true, Reminders = readReminders(), TagIds = chosenTags.Length == 0 ? null : chosenTags };
+            var chosenList = listCombo.SelectedIndex - 1;
+            return save(Organization.WithList(updated, chosenList >= 0 && chosenList < lists.Length ? lists[chosenList].Id : null));
         }, delete, focus: title, alternativeLabel: "改建固定日程", alternative: createEvent);
+    }
+
+    internal static DateOnly? PickDate(Window owner, DateOnly? current, string title, string acceptLabel = "确定")
+    {
+        var editor = new Editor(owner, title, 360);
+        var date = DateInput(current?.ToDateTime(TimeOnly.MinValue));
+        editor.Add("截止日期", date);
+        DateOnly? result = null;
+        editor.Show(() =>
+        {
+            if (date.SelectedDate is not DateTime picked) return editor.Error("请选择有效的日期。");
+            result = DateOnly.FromDateTime(picked);
+            return true;
+        }, acceptLabel: acceptLabel, focus: date);
+        return result;
+    }
+
+    internal static TimeOnly? PickTime(Window? owner, string title, string initial)
+    {
+        var editor = new Editor(owner, title, 320);
+        var time = Editor.CreateTextBox(initial, 5);
+        editor.Add("时间 HH:mm", time);
+        TimeOnly? result = null;
+        editor.Show(() =>
+        {
+            if (!TimeOnly.TryParseExact(time.Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+                return editor.Error("请输入有效的时间，例如 09:30。");
+            result = parsed;
+            return true;
+        }, focus: time);
+        return result;
+    }
+
+    // Stage 2: the execution window of a task. Returns null when cancelled.
+    internal static (DateTime Start, DateTime End)? ExecutionWindow(Window owner, string title, DateTime start, DateTime end)
+    {
+        var editor = new Editor(owner, "设置执行时段", 400);
+        var heading = Ui.Text(title, 14, bold: true);
+        heading.TextWrapping = TextWrapping.Wrap;
+        editor.ContentPanel.Children.Add(heading);
+        var time = AddTime(editor, start, end);
+        editor.Add("提示", new TextBlock { Text = "执行时段只记录你打算实际做这件事的时间，截止日期和计划日期保持不变。也可以把任务从列表拖进日历。", TextWrapping = TextWrapping.Wrap, Foreground = Ui.ThemeBrush("Muted"), FontSize = 12 });
+        (DateTime, DateTime)? result = null;
+        editor.Show(() =>
+        {
+            if (!time.TryRead(out var from, out var to)) return editor.Error("请输入有效的开始和结束时间，结束时间要晚于开始时间。");
+            result = (from, to);
+            return true;
+        }, acceptLabel: "保存", focus: null);
+        return result;
     }
 
     private static Func<DeadlineReminders> AddDeadlineReminders(Editor editor, DatePicker due, DeadlineReminders selected)
@@ -240,17 +307,20 @@ internal static class Editors
             : DeadlineReminders.None;
     }
 
-    private static StackPanel TaskColorOptions(TodoItem item)
+    internal static StackPanel ColorOptions(string? selectedKey)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal };
-        var selected = TodoPalette.For(item)?.Key;
-        row.Children.Add(ColorOption(null, selected, "清除颜色标记"));
+        row.Children.Add(ColorOption(null, selectedKey, "清除颜色标记"));
         for (var index = 0; index < TodoPalette.Colors.Length; index++)
-            row.Children.Add(ColorOption(TodoPalette.Colors[index], selected, $"颜色 {index + 1}"));
+            row.Children.Add(ColorOption(TodoPalette.Colors[index], selectedKey, $"颜色 {index + 1}"));
         return row;
     }
 
-    private static RadioButton ColorOption(TaskColor? color, string? selected, string accessibleName)
+    private static StackPanel TaskColorOptions(TodoItem item) => ColorOptions(TodoPalette.For(item)?.Key);
+
+    internal static string? SelectedColor(Panel options) => options.Children.OfType<RadioButton>().FirstOrDefault(option => option.IsChecked == true)?.Tag as string;
+
+    internal static RadioButton ColorOption(TaskColor? color, string? selected, string accessibleName)
     {
         FrameworkElement graphic;
         if (color is null)
@@ -265,15 +335,18 @@ internal static class Editors
         System.Windows.Automation.AutomationProperties.SetName(option, accessibleName);
         return option;
     }
-
-    private sealed class ChecklistEditor : StackPanel
+    // Stage 3: subtasks keep their whole record while being edited, so typing a title, deleting a row or letting the
+    // draft rest never overwrites a subtask's own deadline or reminders. Each row offers a deadline and reminder editor.
+    internal sealed class ChecklistEditor : StackPanel
     {
         private readonly StackPanel rows = new();
-        private readonly List<(Guid Id, TextBox Title, CheckBox Done)> fields = [];
+        private readonly List<Row> fields = [];
         private readonly TextBox draft = Editor.CreateTextBox("", 120);
+        private readonly Func<Subtask, Subtask?>? editDeadline;
 
-        internal ChecklistEditor(Subtask[] items)
+        internal ChecklistEditor(Subtask[] items, Func<Subtask, Subtask?>? editDeadline = null)
         {
+            this.editDeadline = editDeadline;
             Children.Add(rows);
             foreach (var item in items) Append(item);
             var draftRow = new DockPanel { Margin = new(0, 4, 0, 0) };
@@ -293,19 +366,32 @@ internal static class Editors
             };
         }
 
+        internal event Action? Edited;
+
         internal Subtask[]? Read()
         {
             if (fields.Any(field => string.IsNullOrWhiteSpace(field.Title.Text))) return null;
-            var items = fields.Select(field => new Subtask(field.Id, field.Title.Text.Trim(), field.Done.IsChecked == true));
+            var items = fields.Select(field => field.Item with { Title = field.Title.Text.Trim(), Done = field.Done.IsChecked == true });
             return string.IsNullOrWhiteSpace(draft.Text) ? items.ToArray() : items.Append(new(Guid.NewGuid(), draft.Text.Trim(), false)).ToArray();
+        }
+
+        // Used by the detail pane: blank rows are skipped instead of blocking, and the draft is saved in place
+        // with a stable id so the editor is not rebuilt (and the draft not turned into a row) while the user keeps typing.
+        internal Subtask[] ReadForSave()
+        {
+            var items = fields.Where(field => !string.IsNullOrWhiteSpace(field.Title.Text))
+                .Select(field => field.Item with { Title = field.Title.Text.Trim(), Done = field.Done.IsChecked == true });
+            return string.IsNullOrWhiteSpace(draft.Text) ? items.ToArray() : items.Append(new(draftId, draft.Text.Trim(), false)).ToArray();
         }
 
         private void AddDraft()
         {
             if (string.IsNullOrWhiteSpace(draft.Text)) return;
-            Append(new(Guid.NewGuid(), draft.Text.Trim(), false));
+            Append(new(draftId, draft.Text.Trim(), false));
             draft.Clear();
-            draft.Focus();
+            draftId = Guid.NewGuid();
+            if (draft.IsKeyboardFocused) draft.Focus();
+            Edited?.Invoke();
         }
 
         private void Append(Subtask item)
@@ -314,24 +400,133 @@ internal static class Editors
             var done = new CheckBox { IsChecked = item.Done, VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 7, 0),
                 Style = (Style)FindResource("CompletionCheckBox") };
             var title = Editor.CreateTextBox(item.Title, 120);
-            var remove = new Button { Content = "×", ToolTip = "移除子任务", Margin = new(7, 0, 0, 0), MinWidth = 32, Padding = new(5, 0, 5, 0) };
+            var deadline = new Button { Content = item.Due is { } due ? $"{due:M/d}{(item.Reminders is { Length: > 0 } ? " 🔔" : "")}" : "截止",
+                ToolTip = item.Due is null ? "设置这个子任务自己的截止日期和提醒" : $"{item.DeadlineLabel}{(item.Reminders is { Length: > 0 } ? "，有提醒" : "")}\n点击修改或清除",
+                Style = (Style)FindResource("LinkButton"), MinHeight = 30, Padding = new(6, 1, 6, 1), Margin = new(6, 0, 0, 0),
+                Foreground = item.Due is null ? Ui.ThemeBrush("Muted") : Ui.ThemeBrush("Accent"), VerticalAlignment = VerticalAlignment.Center };
+            var remove = new Button { Content = "×", ToolTip = "移除子任务", Margin = new(4, 0, 0, 0), MinWidth = 32, Padding = new(5, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center };
             System.Windows.Automation.AutomationProperties.SetName(done, $"完成子任务 {item.Title}");
             System.Windows.Automation.AutomationProperties.SetName(title, "子任务标题");
+            System.Windows.Automation.AutomationProperties.SetName(deadline, $"子任务截止日期 {item.Title}");
             System.Windows.Automation.AutomationProperties.SetName(remove, $"移除子任务 {item.Title}");
             DockPanel.SetDock(remove, Dock.Right);
+            DockPanel.SetDock(deadline, Dock.Right);
             row.Children.Add(remove);
+            row.Children.Add(deadline);
             row.Children.Add(done);
             row.Children.Add(title);
             rows.Children.Add(row);
-            var field = (item.Id, title, done);
+            var field = new Row(item, title, done, deadline);
             fields.Add(field);
-            remove.Click += (_, _) => { fields.Remove(field); rows.Children.Remove(row); };
+            void Changed() => Edited?.Invoke();
+            title.TextChanged += (_, _) => Changed();
+            done.Click += (_, _) => Changed();
+            remove.Click += (_, _) => { fields.Remove(field); rows.Children.Remove(row); Edited?.Invoke(); };
+            deadline.Click += (_, _) =>
+            {
+                var current = field.Item with { Title = title.Text.Trim(), Done = done.IsChecked == true };
+                if (editDeadline is null || Window.GetWindow(this) is not { } owner) return;
+                if (Editors.SubtaskDeadline(owner, current.Title, current) is not { } updated) return;
+                var index = fields.IndexOf(field);
+                field = new Row(updated, title, done, deadline);
+                if (index >= 0) fields[index] = field;
+                for (var i = 0; i < fields.Count; i++) if (ReferenceEquals(fields[i].Title, title)) fields[i] = field;
+                deadline.Content = updated.Due is { } d ? $"{d:M/d}{(updated.Reminders is { Length: > 0 } ? " 🔔" : "")}" : "截止";
+                deadline.ToolTip = updated.DeadlineLabel.Length == 0 ? "设置这个子任务自己的截止日期和提醒" : $"{updated.DeadlineLabel}\n点击修改或清除";
+
+                deadline.Foreground = Ui.ThemeBrush(updated.Due is null ? "Muted" : "Accent");
+                Edited?.Invoke();
+            };
         }
+
+        private Guid draftId = Guid.NewGuid();
+        private sealed record Row(Subtask Item, TextBox Title, CheckBox Done, Button Deadline);
     }
 
+    // Stage 3: deadline, clock time and reminders of one subtask. Returns null when cancelled, or a subtask without
+    // a deadline when the user cleared it (reminders are cleared with the deadline).
+    internal static Subtask? SubtaskDeadline(Window owner, string title, Subtask subtask)
+    {
+        var editor = new Editor(owner, "子任务截止与提醒", 400);
+        var heading = Ui.Text(title, 14, bold: true);
+        heading.TextWrapping = TextWrapping.Wrap;
+        editor.ContentPanel.Children.Add(heading);
+        var due = DateInput(subtask.Due?.ToDateTime(TimeOnly.MinValue));
+        var time = Editor.CreateTextBox(subtask.DueTime?.ToString("HH:mm", CultureInfo.InvariantCulture) ?? "", 5);
+        time.Width = 70;
+        time.ToolTip = "截止时间 HH:mm，可选";
+        editor.AddPair("截止日期（可选）", due, "截止时间", time);
+        var reminders = new List<TaskReminder>(subtask.ReminderItems);
+        var list = new StackPanel();
+        void Render()
+        {
+            list.Children.Clear();
+            foreach (var reminder in reminders)
+            {
+                var row = new DockPanel { Margin = new(0, 2, 0, 2) };
+                var remove = new Button { Content = "×", Style = (Style)list.FindResource("QuietButton"), MinWidth = 26, MinHeight = 24, Padding = new Thickness(4, 0, 4, 0), ToolTip = "移除此提醒" };
+                var key = reminder.Id;
+                remove.Click += (_, _) => { reminders.RemoveAll(item => item.Id == key); Render(); };
+                DockPanel.SetDock(remove, Dock.Right);
+                row.Children.Add(remove);
+                row.Children.Add(Ui.Text(reminder.At is { } at ? $"当天 {at:HH:mm}" : $"提前 {ScheduleService.DescribeMinutes(reminder.MinutesBefore ?? 0)}", 13));
+                list.Children.Add(row);
+            }
+            var add = new Button { Content = "＋ 添加提醒", Style = (Style)list.FindResource("LinkButton"), MinHeight = 26, HorizontalAlignment = HorizontalAlignment.Left,
+                ToolTip = "提醒需要一个截止日期。先选择日期，再添加提醒。" };
+            // Reminders refer to the deadline, so they can only be added once a date is chosen.
+            void UpdateAdd() => add.IsEnabled = due.SelectedDate is not null;
+            add.Click += (_, _) =>
+            {
+                var menu = new ContextMenu { PlacementTarget = add, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+                add.ContextMenu = menu;
+                foreach (var (label, minutes) in new[] { ("截止前 10 分钟", 10), ("截止前 30 分钟", 30), ("截止前 1 小时", 60), ("截止前 1 天", 1440) })
+                {
+                    var item = new MenuItem { Header = label };
+                    item.Click += (_, _) => { reminders.Add(new(Guid.NewGuid(), null, minutes)); Render(); };
+                    menu.Items.Add(item);
+                }
+                var custom = new MenuItem { Header = "当天指定时间…" };
+                // The time picker belongs to this dialog so it stays on top of it and blocks it like a nested step.
+                custom.Click += (_, _) => { if (PickTime(editor, "提醒时间", "09:00") is { } at) { reminders.Add(new(Guid.NewGuid(), at, null)); Render(); } };
+                menu.Items.Add(custom);
+                menu.IsOpen = true;
+            };
+            due.SelectedDateChanged += (_, _) => UpdateAdd();
+            UpdateAdd();
+            list.Children.Add(add);
+        }
+        Render();
+        editor.Add("提醒", list);
+        // Clearing is an explicit choice: it is never preselected, and picking a date or time turns it off again.
+        var clear = editor.Check("清除这个子任务的截止日期和提醒", false);
+        due.SelectedDateChanged += (_, _) => { if (due.SelectedDate is not null) clear.IsChecked = false; };
+        time.TextChanged += (_, _) => { if (!string.IsNullOrWhiteSpace(time.Text)) clear.IsChecked = false; };
+        Subtask? result = null;
+        editor.Show(() =>
+        {
+            if (clear.IsChecked == true) { result = subtask with { Due = null, DueTime = null, Reminders = null }; return true; }
+            // Reminders without a deadline cannot fire, so saving is refused and the input stays for the user to fix;
+            // removing the date of subtasks that already carry reminders must go through 清除 instead of being dropped silently.
+            if (due.SelectedDate is null && reminders.Count > 0)
+                return editor.Error("提醒需要一个截止日期。请先选择截止日期，或移除提醒；要连同提醒一起清除请勾选下方的清除。");
+            TimeOnly? clock = null;
+            if (!string.IsNullOrWhiteSpace(time.Text))
+            {
+                if (due.SelectedDate is null) return editor.Error("填写截止时间前请先选择截止日期。");
+                if (!TimeOnly.TryParseExact(time.Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)) return editor.Error("请输入有效的截止时间，例如 17:30。");
+                clock = parsed;
+            }
+            if (due.SelectedDate is DateTime picked) result = subtask with { Due = DateOnly.FromDateTime(picked), DueTime = clock, Reminders = reminders.Count == 0 ? null : reminders.ToArray() };
+            else result = subtask with { Due = null, DueTime = null, Reminders = null };
+            return true;
+        }, acceptLabel: "保存", focus: due);
+        return result;
+    }
     internal static void Block(Window owner, TodoItem todo, TimeBlock block, Func<TimeBlock, bool> save, Action? delete)
     {
         var editor = new Editor(owner, delete is null ? "安排时间块" : "编辑时间块");
+
         var title = Ui.Text(todo.Title, 17, bold: true);
         title.TextWrapping = TextWrapping.Wrap;
         editor.ContentPanel.Children.Add(title);
@@ -349,10 +544,45 @@ internal static class Editors
 
     internal static Preferences? Settings(Window? owner, Preferences settings, Action<double> previewOpacity)
     {
-        var editor = new Editor(owner, "日程与桌面设置");
-        var start = editor.Input("自动排程开始时间（整点，0–23）", settings.WorkStart.ToString(), 2);
-        var end = editor.Input("自动排程结束时间（整点，1–24）", settings.WorkEnd.ToString(), 2);
-        var weekend = editor.Check("允许在周末自动排程", settings.IncludeWeekends);
+        var editor = new Editor(owner, "日程与桌面设置", 620);
+        // Stage 2: working hours, breaks and days off per weekday. The planner and the daily load both use this table.
+        var days = settings.Workdays;
+        var workCheck = new CheckBox[7];
+        var workStart = new TextBox[7];
+        var workEnd = new TextBox[7];
+        var workBreaks = new TextBox[7];
+        editor.ContentPanel.Children.Add(new TextBlock { Text = "每周工作时段", Style = (Style)editor.FindResource("FieldLabel") });
+        for (var index = 0; index < 7; index++)
+        {
+            var row = new Grid { Margin = new Thickness(0, 2, 0, 2) };
+            row.ColumnDefinitions.Add(new() { Width = new(96) });
+            row.ColumnDefinitions.Add(new() { Width = new(64) });
+            row.ColumnDefinitions.Add(new() { Width = new(14) });
+            row.ColumnDefinitions.Add(new() { Width = new(64) });
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new());
+            workCheck[index] = new CheckBox { Content = CalendarDates.Days[index], IsChecked = days[index].Working, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(workCheck[index]);
+            workStart[index] = Editor.CreateTextBox(days[index].Start.ToString("HH:mm"), 5);
+            Grid.SetColumn(workStart[index], 1);
+            row.Children.Add(workStart[index]);
+            var dash = new TextBlock { Text = "–", VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+            Grid.SetColumn(dash, 2);
+            row.Children.Add(dash);
+            workEnd[index] = Editor.CreateTextBox(days[index].End.ToString("HH:mm"), 5);
+            Grid.SetColumn(workEnd[index], 3);
+            row.Children.Add(workEnd[index]);
+            var breakLabel = new TextBlock { Text = "休息", VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.ThemeBrush("Muted"), Margin = new Thickness(10, 0, 6, 0), Padding = new Thickness(0) };
+            Grid.SetColumn(breakLabel, 4);
+            row.Children.Add(breakLabel);
+            workBreaks[index] = Editor.CreateTextBox(days[index].Breaks, 60);
+            workBreaks[index].ToolTip = "例如 12:00-13:00;17:30-18:00，多段用分号分隔";
+            System.Windows.Automation.AutomationProperties.SetName(workBreaks[index], $"{CalendarDates.Days[index]}休息时间");
+            Grid.SetColumn(workBreaks[index], 5);
+            row.Children.Add(workBreaks[index]);
+            editor.ContentPanel.Children.Add(row);
+        }
+        editor.ContentPanel.Children.Add(new TextBlock { Text = "自动排程和每日负载都使用这些时段；休息日不安排自动排程，负载显示为休息日。", FontSize = 12, Foreground = Ui.ThemeBrush("Muted"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 2) });
         var shortcuts = new ComboBox { ItemsSource = new[] { "Ctrl + Alt + N", "Ctrl + Shift + F9", "关闭" },
             SelectedIndex = (int)settings.QuickCaptureShortcut, MinHeight = 32 };
         editor.Add("快速记录快捷键", shortcuts);
@@ -372,9 +602,23 @@ internal static class Editors
         Preferences? result = null;
         editor.Show(() =>
         {
-            if (!int.TryParse(start.Text, out var first) || !int.TryParse(end.Text, out var last) || first < 0 || last > 24 || first >= last)
-                return editor.Error("工作时段须在 0 至 24 点之间，结束时间要晚于开始时间。");
-            result = settings with { WorkStart = first, WorkEnd = last, IncludeWeekends = weekend.IsChecked == true,
+            var week = new WorkdaySpec[7];
+            for (var index = 0; index < 7; index++)
+            {
+                if (!TimeOnly.TryParseExact(workStart[index].Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var from)
+                    || !TimeOnly.TryParseExact(workEnd[index].Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var to)
+                    || from >= to)
+                    return editor.Error($"{CalendarDates.Days[index]}的工作时段需要写成 HH:mm，结束时间要晚于开始时间。");
+                if (!Availability.ValidBreaks(workBreaks[index].Text, out var message)) return editor.Error($"{CalendarDates.Days[index]}：{message}");
+                week[index] = new WorkdaySpec(workCheck[index].IsChecked == true, from, to, workBreaks[index].Text.Trim());
+            }
+            if (week.All(day => !day.Working)) return editor.Error("至少需要一个工作日。");
+            result = settings with
+            {
+                WorkWeek = week,
+                // The original three fields stay in step with Monday so older builds keep a sensible schedule.
+                WorkStart = week[0].Start.Hour, WorkEnd = week[0].End.Hour == 23 && week[0].End.Minute == 59 ? 24 : week[0].End.Hour,
+                IncludeWeekends = week[5].Working,
                 WidgetOpacity = slider.Value / 100, WidgetTopmost = topmost.IsChecked == true,
                 WidgetPassThrough = passThrough.IsChecked == true,
                 QuickCaptureShortcut = shortcuts.SelectedIndex < 0 ? CaptureShortcut.Disabled : (CaptureShortcut)shortcuts.SelectedIndex };
@@ -400,8 +644,8 @@ internal static class Editors
             AddPreview(editor, "建议移除", plan.Removed.Select(item =>
                 $"{CalendarDates.Interval(item.Block.Start, item.Block.End)}   {titles[item.Block.TodoId]} · {item.Reason}"));
         if (plan.DeadlineConflicts.Length > 0)
-            AddPreview(editor, "超期时间块 · 需要手动调整", plan.DeadlineConflicts.Select(item =>
-                $"{CalendarDates.Interval(item.Block.Start, item.Block.End)}   {item.Todo.Title} · {item.Todo.Due:M/d} {item.Todo.DeadlineLabel}"));
+        AddPreview(editor, "需要手动调整的时间块 · 固定或已锁定，不会自动移动", plan.DeadlineConflicts.Select(item =>
+            $"{CalendarDates.Interval(item.Block.Start, item.Block.End)}   {item.Todo.Title} · {item.Reason}"));
         if (plan.Unscheduled.Length > 0)
             AddPreview(editor, "未排完", plan.Unscheduled.Select(item => $"{item.Todo.Title}，剩余 {item.Minutes} 分钟 · {item.Reason}"));
         editor.Show(accept, acceptLabel: "应用建议", canAccept: plan.HasChanges);
@@ -476,7 +720,7 @@ internal static class Editors
         }
     }
 
-    private sealed class Editor : Window
+    internal sealed class Editor : Window
     {
         private readonly TextBlock error = new() { Foreground = Ui.ThemeBrush("Danger"), FontSize = 13 };
         private readonly StackPanel actions = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -531,6 +775,16 @@ internal static class Editors
         internal void Add(string label, FrameworkElement element)
         {
             AddField(ContentPanel, label, element);
+        }
+
+        internal void AddPanel(FrameworkElement element) => ContentPanel.Children.Add(element);
+
+        internal ComboBox Select(string label, string[] items, int selectedIndex, double minWidth = 0)
+        {
+            var combo = new ComboBox { ItemsSource = items, SelectedIndex = selectedIndex, MinHeight = 32 };
+            if (minWidth > 0) combo.MinWidth = minWidth;
+            Add(label, combo);
+            return combo;
         }
 
         internal void AddPair(string leftLabel, FrameworkElement left, string rightLabel, FrameworkElement right)

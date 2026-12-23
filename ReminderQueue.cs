@@ -10,7 +10,7 @@ internal sealed class ReminderQueue(ScheduleService schedule, TimeProvider clock
     private PendingReminder[] submitted = [];
     private long? lastNotification;
 
-    internal void Check(DateTime now, Action<string, string> show)
+    internal void Check(DateTime now, Action<string, string, PendingReminder[]> show)
     {
         var due = schedule.DueReminders(now, queued);
         queued = due.Select(item => item.Key).ToHashSet();
@@ -40,10 +40,18 @@ internal sealed class ReminderQueue(ScheduleService schedule, TimeProvider clock
         }
 
         var title = entries.Count == 1 ? "日程提醒" : $"{entries.Count} 项日程提醒";
-        show(title, string.Join("\n", lines));
+        show(title, string.Join("\n", lines), entries.ToArray());
         submitted = entries.ToArray();
         lastNotification = clock.GetTimestamp();
         RecordSubmission(now);
+    }
+
+    // Reminders the user chose to see again later: they are not recorded as sent and fire again after the snooze.
+    internal void Forget(IEnumerable<string> keys)
+    {
+        var postponed = keys.ToHashSet();
+        submitted = submitted.Where(item => !postponed.Contains(item.Key)).ToArray();
+        queued.ExceptWith(postponed);
     }
 
     private void RecordSubmission(DateTime now)

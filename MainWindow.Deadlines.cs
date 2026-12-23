@@ -7,13 +7,6 @@ namespace PersonalPlanner;
 
 public partial class MainWindow
 {
-    private void Deadlines_Click(object sender, RoutedEventArgs e)
-    {
-        workspace = Workspace.Deadlines;
-        SetStatus("双击日期标题添加待办，点击任务标题编辑详情。");
-        RefreshCalendar(scrollToMorning: true);
-    }
-
     private void NewDeadline_Click(object sender, RoutedEventArgs e) => AddDeadline(DateTime.Today);
 
     private void AddDeadline(DateTime day) => Editors.NewDeadline(this, day,
@@ -81,8 +74,12 @@ public partial class MainWindow
         var move = new Button { Content = "改截止日期", Padding = new(8, 3, 8, 3), MinHeight = 28,
             VerticalAlignment = VerticalAlignment.Center, Foreground = Ui.ThemeBrush("Accent"), Style = (Style)FindResource("QuietButton") };
         AutomationProperties.SetName(move, $"改截止日期：{todo.Title}");
-        move.Click += (_, _) => Editors.RescheduleDeadline(this, todo,
-            updated => Save(() => schedule.Save(updated), "截止日期已更新。"));
+        move.Click += (_, _) =>
+        {
+            // Save pending detail edits first and reschedule the current copy, not the snapshot drawn in this row.
+            if (!FlushDetail("无法改期") || schedule.Find(todo.Id) is not { } current) return;
+            Editors.RescheduleDeadline(this, current, updated => Save(() => schedule.Save(updated), "截止日期已更新。"));
+        };
         DockPanel.SetDock(move, Dock.Right);
         row.Children.Add(move);
         var caption = new DockPanel();
@@ -98,7 +95,7 @@ public partial class MainWindow
         var edit = new Button { Content = caption, Padding = new(5, 5, 5, 5), MinHeight = 36, ToolTip = todo.Title,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, Style = (Style)FindResource("QuietButton") };
         AutomationProperties.SetName(edit, todo.Title);
-        edit.Click += (_, _) => OpenTodo(todo.Id);
+        edit.Click += (_, _) => ShowDetail(todo.Id);
         row.Children.Add(edit);
         return new Border { Child = row, BorderBrush = Ui.ThemeBrush("GridLine"), BorderThickness = new(0, 1, 0, 0) };
     }

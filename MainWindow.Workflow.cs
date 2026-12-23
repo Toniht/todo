@@ -6,40 +6,26 @@ namespace PersonalPlanner;
 
 public partial class MainWindow
 {
-    private void Inbox_Click(object sender, RoutedEventArgs e) => OpenWorkflow(Workspace.Inbox);
-    private void MyDay_Click(object sender, RoutedEventArgs e) => OpenWorkflow(Workspace.MyDay);
-
-    private void OpenWorkflow(Workspace selected)
-    {
-        workspace = selected;
-        SetStatus(workspace == Workspace.Inbox ? "先记下任务，再决定什么时候做。" : "从建议中挑选想在今天推进的任务。");
-        RefreshCalendar(scrollToMorning: true);
-    }
-
-    private void UpdateWorkspaceControls()
-    {
-        var calendar = workspace == Workspace.Calendar;
-        var deadlines = workspace == Workspace.Deadlines;
-        DayButton.IsChecked = calendar && view == ViewMode.Day;
-        WeekButton.IsChecked = calendar && view == ViewMode.Week;
-        MonthButton.IsChecked = calendar && view == ViewMode.Month;
-        DeadlinesButton.IsChecked = deadlines;
-        InboxButton.IsChecked = workspace == Workspace.Inbox;
-        MyDayButton.IsChecked = workspace == Workspace.MyDay;
-        CalendarWorkspace.Visibility = CalendarActions.Visibility = calendar ? Visibility.Visible : Visibility.Collapsed;
-        DeadlinesWorkspace.Visibility = NewDeadlineButton.Visibility = deadlines ? Visibility.Visible : Visibility.Collapsed;
-        WorkflowWorkspace.Visibility = WorkflowAddButton.Visibility = calendar || deadlines ? Visibility.Collapsed : Visibility.Visible;
-    }
-
     internal void CaptureInbox(Window? owner) => QuickCapture(owner, addToMyDay: false);
     internal void CaptureMyDay(Window? owner) => QuickCapture(owner, addToMyDay: true);
 
     private void WorkflowAdd_Click(object sender, RoutedEventArgs e) => AddWorkflowTask();
     private void AddWorkflowTask() => QuickCapture(this, addToMyDay: workspace == Workspace.MyDay);
 
+    // The inbox hotkey, the tray menu and My Day all capture through the same date-aware parsing as the list quick entry.
     private void QuickCapture(Window? owner, bool addToMyDay) => Editors.QuickCapture(owner, addToMyDay, title =>
-        Save(() => schedule.CaptureTodo(title, addToMyDay ? DateOnly.FromDateTime(DateTime.Today) : null),
-            addToMyDay ? "已添加到我的一天。" : "已保存到收件箱。", owner));
+    {
+        var today = Today;
+        var parsed = QuickEntryParser.Parse(title, today);
+        var day = addToMyDay ? today : (DateOnly?)null;
+        return Save(() =>
+        {
+            var created = schedule.CaptureTodo(parsed.Title, day, due: parsed.Due, dueTime: parsed.DueTime, inbox: !addToMyDay);
+            // A repeat phrase such as 每周五 applies here exactly as in the list quick entry.
+            if (parsed.Repeat is { } rule) schedule.Save(created with { Repeat = rule });
+        },
+            (addToMyDay ? "已添加到我的一天" : "已保存到收件箱") + (parsed.Due is { } due ? $"，截止 {QuickEntryParser.Describe(due, today)}（识别自「{parsed.Phrase}」）" : "") + (parsed.Repeat is { } repeat ? $"，{repeat.Summary}重复" : "") + "。", owner);
+    });
 
     private void Suggestions_Click(object sender, RoutedEventArgs e) => RenderWorkflow(DateOnly.FromDateTime(DateTime.Today));
 
@@ -120,7 +106,7 @@ public partial class MainWindow
         var edit = new Button { Content = caption, MinHeight = 38, Padding = new(6, 4, 6, 4), ToolTip = todo.Title,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, Style = (Style)FindResource("QuietButton") };
         AutomationProperties.SetName(edit, todo.Title);
-        edit.Click += (_, _) => OpenTodo(todo.Id);
+        edit.Click += (_, _) => ShowDetail(todo.Id);
         row.Children.Add(edit);
         return new Border { Child = row, BorderBrush = Ui.ThemeBrush("Line"), BorderThickness = new(1),
             CornerRadius = new(7), Margin = new(0, 0, 0, 5) };

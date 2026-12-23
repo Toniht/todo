@@ -26,4 +26,5 @@
   <Color x:Key="WidgetLineColor">#6C8475</Color>
   <Color x:Key="WidgetInkColor">#F1F8F3</Color>
   <Color x:Key="WidgetMutedColor">#BCCDC2</Color>
+  <Color x:Key="ChipSurfaceColor">#2A3A32</Color>
 </ResourceDictionary>

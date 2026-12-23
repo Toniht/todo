@@ -2,9 +2,9 @@ namespace PersonalPlanner;
 
 internal sealed record Unscheduled(TodoItem Todo, int Minutes, string Reason);
 internal sealed record PlanRemoval(TimeBlock Block, string Reason);
-internal sealed record DeadlineConflict(TodoItem Todo, TimeBlock Block);
+internal sealed record DeadlineConflict(TodoItem Todo, TimeBlock Block, string Reason = "");
 internal sealed record Plan(int Revision, TimeBlock[] Added, PlanRemoval[] Removed, Unscheduled[] Unscheduled,
-    DeadlineConflict[] DeadlineConflicts)
+    DeadlineConflict[] DeadlineConflicts, string SettingsStamp = "")
 {
     internal bool HasChanges => Added.Length > 0 || Removed.Length > 0;
 }
@@ -18,43 +18,56 @@ internal static class Planner
         internal int Minutes => (int)(End - Start).TotalMinutes;
     }
 
+    // Identifies the working hours a preview was built with; applying a preview after they changed is rejected.
+    internal static string Stamp(Preferences settings) => string.Join("|", settings.Workdays.Select(day =>
+        $"{day.Working}:{day.Start:HH:mm}-{day.End:HH:mm}:{day.Breaks}"));
+
     internal static Plan Build(ScheduleState state, Preferences settings, DateTime now, int revision)
     {
         var end = now.Date.AddDays(7);
         var activeTodos = state.Todos.Where(todo => !todo.Done).ToDictionary(todo => todo.Id);
         var autoTodos = activeTodos.Values.Where(todo => todo.AutoSchedule && todo.Minutes is >= MinimumSplitMinutes).ToDictionary(todo => todo.Id);
         var removed = new List<PlanRemoval>();
-        var deadlineConflicts = new List<DeadlineConflict>();
+        var conflicts = new List<DeadlineConflict>();
+        var lockedBlocks = state.Blocks.Where(block => block.Locked && !block.Done && block.End > now && activeTodos.ContainsKey(block.TodoId)).ToArray();
+        var execWindows = activeTodos.Values.Where(todo => todo.HasExec).ToArray();
         foreach (var block in state.Blocks)
         {
             if (block.Done || block.End <= now || !activeTodos.TryGetValue(block.TodoId, out var todo)) continue;
+            // Fixed and locked blocks stay where they are; movable ones are removed and rescheduled when they no longer fit.
             var movable = !block.Locked && block.Start >= now && autoTodos.ContainsKey(todo.Id);
-            if (todo.Deadline is { } deadline && block.End > deadline)
-            {
-                if (movable) removed.Add(new(block, "超过待办截止时间"));
-                else deadlineConflicts.Add(new(todo, block));
-            }
-            else if (movable && block.Start < end && state.Events.Any(item => CalendarDates.Overlaps(block.Start, block.End, item.Start, item.End)))
-            {
-                removed.Add(new(block, "与固定日程冲突"));
-            }
+            var problem = BlockProblem(block, todo, settings, state.Events, lockedBlocks, execWindows, end);
+            if (problem is null) continue;
+            if (movable) removed.Add(new(block, problem));
+            else conflicts.Add(new(todo, block, problem));
         }
         var removedIds = removed.Select(item => item.Block.Id).ToHashSet();
         var retained = state.Blocks.Where(block => !removedIds.Contains(block.Id)).ToArray();
-        var busy = state.Events.Select(item => new Slot(item.Start, item.End))
+        // Fixed events, remaining blocks and tasks' own execution windows all occupy time the planner must respect.
+        var busy = state.Events.Select(item => new BusySlot(item.Start, item.End))
             .Concat(retained.Where(block => !block.Done && activeTodos.ContainsKey(block.TodoId))
-                .Select(block => new Slot(block.Start, block.End))).ToArray();
-        var free = FreeSlots(settings, now, end, busy);
+                .Select(block => new BusySlot(block.Start, block.End)))
+            .Concat(execWindows.Select(todo => new BusySlot(todo.ExecStart!.Value, todo.ExecEnd!.Value)))
+            .ToArray();
+        var free = Availability.FreeSlots(settings, now, end, busy).Select(slot => new Slot(slot.Start, slot.End)).ToList();
         var added = new List<TimeBlock>();
         var unscheduled = new List<Unscheduled>();
-        var blockedTodos = deadlineConflicts.Select(item => item.Todo.Id).ToHashSet();
+        var blockedTodos = conflicts.Select(item => item.Todo.Id).ToHashSet();
         var retainedByTodo = retained.ToLookup(block => block.TodoId);
         var remaining = new List<(TodoItem Todo, int Minutes)>();
         foreach (var todo in autoTodos.Values)
         {
-            var minutes = todo.Minutes!.Value - retainedByTodo[todo.Id].Sum(block => MinutesBeforeDeadline(block, todo.Deadline, now));
+            // Time already reserved for this task counts once: its remaining blocks and its own execution window are
+            // merged before the deadline, so overlapping reservations are not subtracted twice.
+            var minutes = todo.Minutes!.Value - CoveredMinutes(todo, retainedByTodo[todo.Id], now);
             if (minutes <= 0) continue;
-            if (blockedTodos.Contains(todo.Id)) unscheduled.Add(new(todo, minutes, "请先调整超期的时间块"));
+            if (blockedTodos.Contains(todo.Id)) unscheduled.Add(new(todo, minutes, "请先处理需要手动调整的时间块"));
+            else if (todo.PlannedDate is { } past && past < DateOnly.FromDateTime(now))
+                unscheduled.Add(new(todo, minutes, "计划执行日期已经过去，请修改计划日期"));
+            else if (todo.PlannedDate is { } distant && distant >= DateOnly.FromDateTime(end))
+                unscheduled.Add(new(todo, minutes, "计划执行日期在排程范围（未来 7 天）之外"));
+            else if (todo.PlannedDate is { } day && !Availability.IsWorkingDay(settings, day))
+                unscheduled.Add(new(todo, minutes, "计划执行日期不是工作日"));
             else remaining.Add((todo, minutes));
         }
 
@@ -92,51 +105,68 @@ internal static class Planner
             if (minutes > 0)
             {
                 var reason = ranked.Todo.Deadline <= now ? "已到截止时间"
+                    : ranked.Todo.PlannedDate is not null ? "计划执行日期当天的可用时间不足"
                     : ranked.Todo.AllowSplit ? "工作时段内的可用时间不足" : "工作时段内没有足够长的连续空档";
                 unscheduled.Add(new(ranked.Todo, minutes, reason));
             }
         }
 
         return new(revision, added.OrderBy(block => block.Start).ToArray(), removed.ToArray(), unscheduled.ToArray(),
-            deadlineConflicts.OrderBy(item => item.Block.Start).ToArray());
+            conflicts.OrderBy(item => item.Block.Start).ToArray(), Stamp(settings));
     }
 
-    private static int MinutesBeforeDeadline(TimeBlock block, DateTime? deadline, DateTime now)
+    // Why a block no longer fits, or null when it can stay. Fixed events and locked blocks are never moved themselves.
+    private static string? BlockProblem(TimeBlock block, TodoItem todo, Preferences settings, CalendarEvent[] events,
+        TimeBlock[] lockedBlocks, TodoItem[] execWindows, DateTime horizon)
     {
-        if (block.Done) return (int)(block.End - block.Start).TotalMinutes;
-        if (block.End <= now) return 0;
-        var end = deadline is { } cutoff && cutoff < block.End ? cutoff : block.End;
-        return Math.Max(0, (int)(end - block.Start).TotalMinutes);
+        if (todo.Deadline is { } deadline && block.End > deadline) return "超过待办截止时间";
+        if (todo.PlannedDate is { } planned && DateOnly.FromDateTime(block.Start) != planned) return "不在计划执行日期";
+        if (block.Start >= horizon) return "在排程范围（未来 7 天）之外";
+        if (events.Any(item => CalendarDates.Overlaps(block.Start, block.End, item.Start, item.End))) return "与固定日程冲突";
+        // Overlapping any execution window, including the task's own, double-books the same time.
+        var window = execWindows.FirstOrDefault(item => CalendarDates.Overlaps(block.Start, block.End, item.ExecStart!.Value, item.ExecEnd!.Value));
+        if (window is not null) return window.Id == todo.Id ? "与执行时段重叠" : $"与「{window.Title}」的执行时段重叠";
+        if (lockedBlocks.Any(item => item.Id != block.Id && CalendarDates.Overlaps(block.Start, block.End, item.Start, item.End))) return "与锁定的时间块重叠";
+        if (!Availability.FitsWorkingHours(settings, block.Start, block.End)) return "不在工作时段内（休息时间或非工作日）";
+        return null;
     }
 
-    private static List<Slot> FreeSlots(Preferences settings, DateTime now, DateTime horizon, Slot[] busy)
+    // Minutes of a task that are already reserved before its deadline: its remaining blocks and its own execution
+    // window, merged so an overlap between them counts once.
+    private static int CoveredMinutes(TodoItem todo, IEnumerable<TimeBlock> blocks, DateTime now)
     {
-        var free = new List<Slot>();
-        var nextQuarter = new DateTime((now.Ticks + TimeSpan.TicksPerMinute * 15 - 1) / (TimeSpan.TicksPerMinute * 15)
-            * (TimeSpan.TicksPerMinute * 15));
-        var orderedBusy = busy.OrderBy(slot => slot.Start).ToArray();
-        for (var day = now.Date; day < horizon; day = day.AddDays(1))
+        var intervals = blocks.Where(block => block.End > now)
+            .Select(block => (Start: block.Start < now ? now : block.Start, End: block.End)).ToList();
+        if (todo.HasExec) intervals.Add((todo.ExecStart!.Value, todo.ExecEnd!.Value));
+        if (todo.Deadline is { } deadline) intervals = intervals.Select(item => (Start: item.Start, End: item.End > deadline ? deadline : item.End)).Where(item => item.End > item.Start).ToList();
+        var ordered = intervals.OrderBy(item => item.Start).ToList();
+        double minutes = 0;
+        DateTime? cursor = null;
+        var cursorEnd = DateTime.MinValue;
+        foreach (var (start, end) in ordered)
         {
-            if (!settings.IncludeWeekends && day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
-            var cursor = Later(day.AddHours(settings.WorkStart), nextQuarter);
-            var end = day.AddHours(settings.WorkEnd);
-            foreach (var item in orderedBusy)
-            {
-                if (!CalendarDates.Overlaps(cursor, end, item.Start, item.End) || cursor >= end) continue;
-                if (item.Start > cursor) free.Add(new(cursor, item.Start));
-                cursor = Later(cursor, item.End);
-            }
-            if (cursor < end) free.Add(new(cursor, end));
+            if (cursor is null) { cursor = start; cursorEnd = end; continue; }
+            if (start <= cursorEnd) { if (end > cursorEnd) cursorEnd = end; continue; }
+            minutes += (cursorEnd - cursor.Value).TotalMinutes;
+            cursor = start;
+            cursorEnd = end;
         }
-        return free;
+        if (cursor is not null) minutes += (cursorEnd - cursor.Value).TotalMinutes;
+        return (int)minutes;
     }
 
+    // Candidates for one task: before its deadline, and on its planned date when it has one.
     private static List<Slot> Options(List<Slot> free, TodoItem todo, int minutes, DateTime horizon)
     {
         var cutoff = todo.Deadline is { } deadline && deadline < horizon ? deadline : horizon;
-        return free.Where(slot => slot.Start < cutoff)
-            .Select(slot => new Slot(slot.Start, slot.End < cutoff ? slot.End : cutoff))
-            .Where(slot => slot.Minutes >= (todo.AllowSplit ? Math.Min(MinimumSplitMinutes, minutes) : minutes)).ToList();
+        IEnumerable<Slot> slots = free.Where(slot => slot.Start < cutoff)
+            .Select(slot => new Slot(slot.Start, slot.End < cutoff ? slot.End : cutoff));
+        if (todo.PlannedDate is { } planned)
+        {
+            var day = planned.ToDateTime(TimeOnly.MinValue);
+            slots = slots.Where(slot => slot.Start >= day && slot.End <= day.AddDays(1));
+        }
+        return slots.Where(slot => slot.Minutes >= (todo.AllowSplit ? Math.Min(MinimumSplitMinutes, minutes) : minutes)).ToList();
     }
 
     private static void Consume(List<Slot> free, DateTime start, DateTime end)

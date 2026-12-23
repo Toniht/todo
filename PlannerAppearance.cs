@@ -68,7 +68,7 @@ internal sealed class PlannerAppearance
             foreach (var role in roles) palette.Add($"{role}Color", color);
         }
         Set(SystemColors.WindowColor, "Paper", "Navigation", "Surface", "SubtleSurface", "TodaySurface", "SoftAccent", "BlockSurface",
-            "EventSurface", "WidgetBase", "WidgetCard", "WidgetControl", "WidgetSelection");
+            "EventSurface", "WidgetBase", "WidgetCard", "WidgetControl", "WidgetSelection", "ChipSurface");
         Set(SystemColors.WindowTextColor, "Ink", "Muted", "WidgetInk", "WidgetMuted", "Line", "GridLine", "ControlLine", "WidgetLine", "Danger");
         Set(SystemColors.HighlightColor, "Accent", "FocusRing");
         Set(SystemColors.HighlightTextColor, "OnAccent");
