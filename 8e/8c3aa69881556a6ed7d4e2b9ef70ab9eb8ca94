@@ -1,0 +1,33 @@
+MainWindow.xaml
+  s_91852fe2b31b9a::t_1c614bda6d7793 6,8,14-15,66,350,365
+README.md
+  s_91852fe2b31b9a::t_1c614bda6d7793 21
+MainWindow.xaml.cs
+  s_91852fe2b31b9a::t_1c614bda6d7793 14,31,73,310,313-315,323,359,361,450
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "5.30.15",
+  "base_commit_sha": "8e8c3aa69881556a6ed7d4e2b9ef70ab9eb8ca94",
+  "prompts": {},
+  "humans": {
+    "h_4d28fd526f947f": {
+      "author": "tanjinxiao <tanjinxiao@huawei.com>"
+    }
+  },
+  "sessions": {
+    "s_91852fe2b31b9a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29cb4-24ae-7e30-b223-9fa23ca95a51",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "tanjinxiao <tanjinxiao@huawei.com>",
+      "custom_attributes": {
+        "stats_models": {"gpt-6.3-astra":{"additions":151,"deletions":48}},
+        "stats_total_additions": 151,
+        "stats_total_deletions": 48
+      }
+    }
+  }
+}
